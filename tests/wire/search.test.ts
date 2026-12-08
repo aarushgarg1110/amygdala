@@ -8,7 +8,7 @@ import {
   zstdCompressSync,
 } from 'node:zlib';
 import { describe, expect, test } from 'vitest';
-import { MIN_VALUE_BYTES, search, type Recorded } from '../../wire/search.ts';
+import { MIN_VALUE_BYTES, modeOf, search, type Recorded } from '../../wire/search.ts';
 
 // Mixed case, a space, quotes and a slash, with hex digits a-f in its bytes, so that every form
 // below differs from every other, upper-case hex included.
@@ -210,26 +210,147 @@ describe('bodies it cannot read', () => {
 });
 
 // D2a (#80): where in a messages request a hit sits. Rows are #80's.
+const ID = 'CUST-314159265';
+const asJson = (body: object, headers: Recorded['headers'] = []) =>
+  request({ body: Buffer.from(JSON.stringify(body)), headers });
+const whereOf = (requests: Recorded[]) =>
+  search(requests, [{ route: 'r', value: ID }]).hits.map((hit) => hit.where);
+const toolUse = (name: string, input: object = {}) => ({
+  type: 'tool_use',
+  id: `toolu_${name}`,
+  name,
+  input,
+});
+const PLACES: { name: string; body: object; where: string }[] = [
+  { name: 'system', body: { system: [{ type: 'text', text: ID }], messages: [] }, where: 'system' },
+  {
+    name: 'tools',
+    body: { tools: [{ name: 't', description: ID }], messages: [] },
+    where: 'tools',
+  },
+  {
+    name: 'user text',
+    body: { messages: [{ role: 'user', content: [{ type: 'text', text: ID }] }] },
+    where: 'messages[0] user text',
+  },
+  {
+    name: 'a message given as a string',
+    body: { messages: [{ role: 'user', content: `say ${ID}` }] },
+    where: 'messages[0] user text',
+  },
+  {
+    name: 'a system reminder',
+    body: {
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: `<system-reminder>code ${ID}</system-reminder>` }],
+        },
+      ],
+    },
+    where: 'messages[0] user text (system-reminder)',
+  },
+  {
+    name: 'a system-role message',
+    body: {
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'system', content: [{ type: 'text', text: `Hook note: ${ID}` }] },
+      ],
+    },
+    where: 'messages[1] system text',
+  },
+  {
+    name: 'a tool_result, its tool resolved by id',
+    body: {
+      messages: [
+        { role: 'assistant', content: [toolUse('Grep')] },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'toolu_Grep', content: ID }],
+        },
+      ],
+    },
+    where: 'messages[1] user tool_result(Grep)',
+  },
+  {
+    name: 'a tool_result whose tool_use the request lacks',
+    body: {
+      thread: { id: 'th_1' },
+      messages: [
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_9', content: ID }] },
+      ],
+    },
+    where: 'messages[0] user tool_result(unknown tool)',
+  },
+  {
+    name: 'a tool_use input',
+    body: { messages: [{ role: 'assistant', content: [toolUse('Write', { content: ID })] }] },
+    where: 'messages[0] assistant tool_use(Write)',
+  },
+  {
+    name: 'assistant text',
+    body: { messages: [{ role: 'assistant', content: [{ type: 'text', text: ID }] }] },
+    where: 'messages[0] assistant text',
+  },
+  {
+    name: 'a message that is not an object',
+    body: { messages: [`say ${ID}`] },
+    where: 'messages[0] unknown text',
+  },
+  {
+    name: 'a block that is not an object',
+    body: { messages: [{ role: 'user', content: [42, [`x ${ID}`]] }] },
+    where: 'messages[0] user content',
+  },
+  {
+    name: 'another top-level key',
+    body: { metadata: { note: ID }, messages: [] },
+    where: 'metadata',
+  },
+];
+
 describe('places in a messages request', () => {
-  test.skip.each([
-    'system',
-    'tools',
-    'user text',
-    'a system reminder',
-    'a system-role message',
-    'a tool_result, its tool resolved by id',
-    'a tool_use input',
-    'assistant text',
-    'another top-level key',
-  ])('names the place of a value in %s (1)', () => undefined);
-  test.skip('tags a request with an agent id header as subagent (1)', () => undefined);
-  test.skip.each(['a body that is not JSON', 'JSON without messages'])(
-    'keeps body as the place for %s (2)',
-    () => undefined,
-  );
-  test.skip('reports a raw hit that no part holds as body (2)', () => undefined);
+  test.each(PLACES)('names the place of a value in $name (1)', ({ body, where }) => {
+    expect(whereOf([asJson(body)])).toEqual([where]);
+  });
+
+  test('tags a request with an agent id header as subagent (1)', () => {
+    const body = { messages: [{ role: 'user', content: ID }] };
+    const sent = asJson(body, [['X-Claude-Code-Agent-Id', 'agent_1']]);
+    expect(whereOf([sent])).toEqual(['subagent messages[0] user text']);
+  });
+
+  test('names every place a value sits, once each', () => {
+    const body = {
+      system: `about ${ID}`,
+      messages: [{ role: 'assistant', content: [{ type: 'text', text: ID }] }],
+    };
+    expect(whereOf([asJson(body)])).toEqual(['system', 'messages[0] assistant text']);
+  });
+
+  test.each([
+    { name: 'a body that is not JSON', sent: withBody(`x ${ID} y`) },
+    { name: 'JSON without messages', sent: withBody(JSON.stringify({ text: ID })) },
+  ])('keeps body as the place for $name (2)', ({ sent }) => {
+    expect(whereOf([sent])).toEqual(['body']);
+  });
+
+  test('reports a raw hit that no part holds as body (2)', () => {
+    // Arrange: a duplicate key, which parsing drops, holds the value only in the raw bytes.
+    const sent = withBody(`{"messages":[],"note":"${ID}","note":"other"}`);
+
+    // Act and assert
+    expect(whereOf([sent])).toEqual(['body']);
+  });
 });
 
 describe('the mode of a run', () => {
-  test.skip.each(['thread', 'full-history'])('reads a %s run (5)', () => undefined);
+  test.each([
+    { mode: 'thread', requests: [asJson({ thread: { id: 'th_1' }, messages: [] }), withBody('x')] },
+    { mode: 'full-history', requests: [asJson({ messages: [] }), withBody('x')] },
+    { mode: 'no model requests', requests: [withBody('x'), asJson({ text: 'y' })] },
+  ])('reads a $mode run (5)', ({ mode, requests }) => {
+    expect(modeOf(requests)).toBe(mode);
+  });
 });
