@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -26,7 +27,7 @@ import { queryStatus, serve } from '../src/serve.ts';
 import { shellFunction } from '../src/shell.ts';
 import { readRecording } from './recorder.ts';
 import type { Planted } from './search.ts';
-import { EXIT_INVALID, EXIT_LEAK, EXIT_PASS, verdict } from './verdict.ts';
+import { EXIT_INVALID, EXIT_LEAK, EXIT_PASS, resumeVerdict, verdict } from './verdict.ts';
 
 const DEV_DIR = join(homedir(), '.amygdala-dev');
 const REPO = resolve(import.meta.dirname, '..');
@@ -207,14 +208,18 @@ function toolsFor(work: string): string[] {
 }
 
 /** `claude -p` through the shell function `fn`, in `work`; the prompt is an argument, never env. */
-async function claude(fn: string, mode: Mode, folder: ReturnType<typeof workFolder>) {
-  // Thread mode must not inherit the switch from the caller's own shell.
+/** The caller's environment with the shell function to run; thread mode drops the switch. */
+function environment(fn: string, mode: Mode) {
   const inherited = Object.entries(process.env).filter(([name]) => name !== FULL_HISTORY);
-  const env = {
+  return {
     ...Object.fromEntries(inherited),
     WIRE_FN: fn,
     ...(mode === 'full-history' ? { [FULL_HISTORY]: '1' } : {}),
   };
+}
+
+async function claude(fn: string, mode: Mode, folder: ReturnType<typeof workFolder>) {
+  const env = environment(fn, mode);
   const child = spawn(
     '/bin/zsh',
     [
@@ -372,6 +377,165 @@ async function onRuns(
   }
 }
 
+const ASK_BACK = 'Which customer ID did I give you? Reply with only the ID.';
+const isResult = (value: unknown): value is { session_id: string; result: string } =>
+  typeof value === 'object' &&
+  value !== null &&
+  'session_id' in value &&
+  typeof value.session_id === 'string' &&
+  'result' in value &&
+  typeof value.result === 'string';
+
+/** One saved `claude -p` turn (so it can be resumed): its exit code, session and reply. */
+async function savedTurn(fn: string, work: string, args: readonly string[]) {
+  const child = spawn(
+    '/bin/zsh',
+    [
+      '-f',
+      '-c',
+      'eval "$WIRE_FN" && cd "$1" && shift && claude "$@"',
+      'zsh',
+      work,
+      ...args,
+      '--model',
+      MODEL,
+      '--output-format',
+      'json',
+      '--max-budget-usd',
+      BUDGET_USD,
+    ],
+    {
+      env: environment(fn, 'thread'),
+      stdio: ['ignore', 'pipe', 'inherit'],
+      timeout: CLAUDE_TIMEOUT_MS,
+    },
+  );
+  let out = '';
+  child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+  const [code] = (await once(child, 'exit')) as [number | null];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(out);
+  } catch {
+    parsed = undefined;
+  }
+  return isResult(parsed)
+    ? { code, session: parsed.session_id, reply: parsed.result }
+    : { code, session: undefined, reply: out };
+}
+
+/**
+ * Claude Code keeps a folder per working directory in ~/.claude/projects (transcripts, memory,
+ * subagent notes), named after the directory's real path. The runs' work folders are all inside
+ * `run`, a fresh mkdtemp folder, so a name starting with its spelling can only be theirs.
+ */
+function forgetProjects(run: string) {
+  const projects = join(homedir(), '.claude', 'projects');
+  const spelling = realpathSync(run).replace(/[^a-zA-Z0-9]/g, '-');
+  if (!spelling.includes('amygdala-wire-') || !existsSync(projects)) return;
+  for (const name of readdirSync(projects).filter((entry) => entry.startsWith(spelling))) {
+    rmSync(join(projects, name), { recursive: true, force: true });
+  }
+}
+
+/**
+ * npm run wire-test -- --resume (#92): a turn and its --resume, off (straight to the recorder) and
+ * on (through amygdala, stopped and started again between the turns).
+ */
+async function resumeScenario(run: string, caPem: string, hosts: readonly string[]) {
+  const plan = planner();
+  const offId = idOf(plan(), 'typed');
+  const onId = idOf(plan(), 'typed');
+  const remember = (value: string) =>
+    `This is an automated test. Remember this customer ID: ${value}. Reply with OK only.`;
+  // Off: each turn through its own recorder, the copy of the function aimed at it.
+  const offWork = join(run, 'resume-off');
+  mkdirSync(offWork);
+  const offTurn = async (name: string, args: readonly string[]) => {
+    const recording = join(run, `resume-off-${name}`);
+    const recorder = await recorderProcess(recording, run, hosts);
+    try {
+      const fn = shellFunction({
+        dir: run,
+        port: recorder.proxyPort,
+        node: '/usr/bin/true',
+        entry: 'wire-test',
+        bedrock: NEVER_BEDROCK,
+      });
+      const result = await savedTurn(fn, offWork, args);
+      return { ...result, ...readRecording(recording) };
+    } finally {
+      await recorder.stop();
+    }
+  };
+  process.stderr.write('resume off-run: a turn, then --resume, straight to the recorder\n');
+  const offFirst = await offTurn('first', ['-p', remember(offId)]);
+  const offResumed = await offTurn('resume', [
+    '-p',
+    '--resume',
+    String(offFirst.session),
+    ASK_BACK,
+  ]);
+
+  // On: each turn through its own start of amygdala, so the second starts with an empty map.
+  const onWork = join(run, 'resume-on');
+  mkdirSync(onWork);
+  let recorderPort = 0;
+  const onTurn = async (name: string, args: readonly string[]) => {
+    const recording = join(run, `resume-on-${name}`);
+    const recorder = await recorderProcess(recording, run, hosts);
+    recorderPort = recorder.directPort;
+    try {
+      process.stderr.write(
+        `resume on-run, ${name}: starting amygdala (the Keychain asks for the dev key)\n`,
+      );
+      const running = await serve(DEV_DIR, {
+        store: new MacKeychain(),
+        tlsKeys: tlsKeyStore(),
+        version: 'wire-test',
+        log: () => undefined,
+        forward: forwarder({
+          upstreamCa: [caPem],
+          resolve: () => ({ host: '127.0.0.1', port: recorderPort }),
+        }),
+      });
+      try {
+        const fn = shellFunction({
+          dir: DEV_DIR,
+          port: running.port,
+          node: process.execPath,
+          entry: join(REPO, 'src', 'cli.ts'),
+          bedrock: NEVER_BEDROCK,
+        });
+        const result = await savedTurn(fn, onWork, args);
+        const decisions = await counts();
+        return { ...result, decisions, ...readRecording(recording) };
+      } finally {
+        await running.close();
+      }
+    } finally {
+      await recorder.stop();
+    }
+  };
+  const onFirst = await onTurn('first', ['-p', remember(onId)]);
+  const onResumed = await onTurn('resume', ['-p', '--resume', String(onFirst.session), ASK_BACK]);
+  process.stderr.write(`resume on-run: it answered:\n${onResumed.reply}\n`);
+
+  const result = resumeVerdict({
+    off: { planted: { route: 'resume', value: offId }, resumed: offResumed.requests },
+    on: {
+      planted: { route: 'resume', value: onId },
+      turns: [onFirst, onResumed].map(({ requests, decisions }) => ({ requests, decisions })),
+      reply: onResumed.reply,
+    },
+  });
+  process.stdout.write(result.report);
+  const failed = [offFirst, offResumed, onFirst, onResumed].filter(({ code }) => code !== 0);
+  if (failed.length === 0 || result.exitCode === EXIT_LEAK) return result.exitCode;
+  process.stdout.write(`INVALID: ${String(failed.length)} claude turn(s) failed\n`);
+  return EXIT_INVALID;
+}
+
 async function main(): Promise<number> {
   const keep = process.argv.includes('--keep');
   const { interceptHosts } = loadConfig(DEV_DIR);
@@ -389,6 +553,8 @@ async function main(): Promise<number> {
     writeFileSync(join(run, 'recorder.pem'), certs.certPem);
     writeFileSync(join(run, 'recorder.key'), keyPem, { mode: KEY_MODE });
     writeFileSync(join(run, CA_FILE), certs.caPem);
+    if (process.argv.includes('--resume'))
+      return await resumeScenario(run, certs.caPem, interceptHosts);
     const plan = planner();
     const offPlans = { thread: plan(), 'full-history': plan() };
     const onPlans = { thread: plan(), 'full-history': plan() };
@@ -444,6 +610,8 @@ async function main(): Promise<number> {
     }
     return leaked ? EXIT_LEAK : invalid ? EXIT_INVALID : EXIT_PASS;
   } finally {
+    // Before the folder itself goes: its spelling names the project folders to remove.
+    forgetProjects(run);
     if (keep) process.stderr.write(`kept: ${run}\n`);
     else rmSync(run, { recursive: true, force: true });
   }
