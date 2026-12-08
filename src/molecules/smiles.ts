@@ -3,7 +3,17 @@ import { candidatesIn, MIN_HEAVY_ATOMS } from './candidates.ts';
 import type { Molecule, Molecules } from './molecules.ts';
 
 /** `all`: every structure is protected. `denylist`: only listed ones (the default, decision 39). */
-export type SmilesMode = 'all' | 'denylist';
+export const SMILES_MODES = ['denylist', 'all'] as const;
+export type SmilesMode = (typeof SMILES_MODES)[number];
+export const DEFAULT_SMILES_MODE: SmilesMode = 'denylist';
+
+/** A `kind = "smiles"` entry of the config. At most one; it needs RDKit (decision 38). */
+export interface SmilesConfig {
+  readonly kind: 'smiles';
+  readonly name: string;
+  readonly prefix: string;
+  readonly mode: SmilesMode;
+}
 
 export interface SmilesOptions {
   readonly name: string;

@@ -218,8 +218,8 @@ describe('parseConfig', () => {
     ],
     [
       'an unknown kind',
-      DETECTOR.replace('kind = "pattern"', 'kind = "smiles"'),
-      'detectors[0].kind: unknown detector kind "smiles"',
+      DETECTOR.replace('kind = "pattern"', 'kind = "phrase"'),
+      'detectors[0].kind: unknown detector kind "phrase"',
     ],
     [
       'a lowercase prefix',
@@ -346,12 +346,67 @@ describe('loadConfig', () => {
 
 // E1b (#98): the smiles detector's config. Rows are #98's.
 describe('smiles detector config', () => {
-  test.skip.each([
-    ['no mode', 'denylist'],
-    ['mode "all"', 'all'],
-  ])('reads a smiles entry with %s as %s (1)', () => undefined);
-  test.skip('refuses mode "some", naming detectors[i].mode (1)', () => undefined);
-  test.skip('refuses a second smiles entry (1)', () => undefined);
-  test.skip('refuses mode on a pattern entry as an unknown key (1)', () => undefined);
-  test.skip("loads the default config's smiles example once uncommented (11)", () => undefined);
+  const SMILES = `[[detectors]]
+kind = "smiles"
+name = "structure"
+prefix = "MOL"
+`;
+
+  test.each([
+    ['no mode', SMILES, 'denylist'],
+    ['mode "all"', `${SMILES}mode = "all"\n`, 'all'],
+    ['mode "denylist"', `${SMILES}mode = "denylist"\n`, 'denylist'],
+  ])('reads a smiles entry with %s (1)', (label, text, mode) => {
+    // Act
+    const config = parseConfig(`${DETECTOR}${text}`, FILE);
+
+    // Assert
+    expect(config.smiles).toEqual({ kind: 'smiles', name: 'structure', prefix: 'MOL', mode });
+    expect(config.detectors.map((detector) => detector.name)).toEqual(['pattern:customer-id']);
+  });
+
+  test('reads a config without a smiles entry as none', () => {
+    expect(parseConfig(DETECTOR, FILE).smiles).toBeUndefined();
+  });
+
+  test.each([
+    ['mode "some"', `${SMILES}mode = "some"\n`, 'detectors[0].mode: must be "denylist" or "all"'],
+    [
+      'a second smiles entry',
+      `${SMILES}${SMILES.replace('structure', 'other').replace('MOL', 'MOL2')}`,
+      'detectors[1]: only one smiles detector is allowed',
+    ],
+    ['mode on a pattern entry', `${DETECTOR}mode = "all"\n`, 'detectors[0].mode: unknown key'],
+    ['pattern on a smiles entry', `${SMILES}pattern = "x"\n`, 'detectors[0].pattern: unknown key'],
+    [
+      'a smiles prefix a pattern uses',
+      `${DETECTOR}${SMILES.replace('MOL', 'CUST')}`,
+      'detectors[1]: duplicate prefix "CUST"',
+    ],
+    [
+      'a malformed smiles name',
+      SMILES.replace('structure', 'Structure'),
+      'detectors[0]: detector name',
+    ],
+  ])('refuses %s, naming the entry (1)', (label, text, message) => {
+    expect(refusal(text)).toContain(`${FILE}: ${message}`);
+  });
+
+  test("loads the default config's smiles example once uncommented (11)", () => {
+    // Assemble: the smiles example alone switched on, as a user would edit it.
+    const smilesOnly = DEFAULT_CONFIG.replace(
+      /^# (\[\[detectors\]\]\n)# (kind = "smiles")\n# (name.*)\n# (prefix.*)\n# (mode.*)$/m,
+      '$1$2\n$3\n$4\n$5',
+    );
+
+    // Act
+    const config = parseConfig(smilesOnly, FILE);
+
+    // Assert
+    expect(smilesOnly).not.toBe(DEFAULT_CONFIG);
+    expect([config.smiles, config.detectors]).toEqual([
+      { kind: 'smiles', name: 'structure', prefix: 'MOL', mode: 'denylist' },
+      [],
+    ]);
+  });
 });

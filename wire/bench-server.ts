@@ -1,7 +1,14 @@
 // The bench's proxy (#94): serve in its own process, so its memory is measured on its own, on a
 // temporary data folder with in-memory keys. Prints its port and folder as one JSON line; on
 // stdin, `mem` prints its memory and `stop` ends it. node wire/bench-server.ts <port> <ca.pem>
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,8 +17,15 @@ import { OpensslMinter } from '../src/certs.ts';
 import { CONFIG_FILE } from '../src/config.ts';
 import { init } from '../src/init.ts';
 import { forwarder } from '../src/intercept.ts';
+import { loadKey } from '../src/key.ts';
 import type { SecretStore } from '../src/keychain.ts';
+import { DENYLIST_DIR, denylistDigest } from '../src/molecules/denylist.ts';
 import { serve } from '../src/serve.ts';
+
+// BENCH_SMILES=all or denylist adds a smiles detector, to measure what RDKit costs (#98); the
+// denylist then holds one public compound, aspirin.
+const SMILES = process.env.BENCH_SMILES;
+const ASPIRIN_KEY = 'BSYNRYMUTXBXSQ';
 
 /** Keys held in memory: the bench never touches the Keychain. */
 class Store implements SecretStore {
@@ -56,6 +70,17 @@ async function main(args: readonly string[]) {
     join(dir, CONFIG_FILE),
     `[[detectors]]\nkind = "pattern"\nname = "customer-id"\nprefix = "CUST"\npattern = 'CUST-\\d{4,}'\n\n[proxy]\nport = ${String(await freePort())}\n`,
   );
+  if (SMILES !== undefined) {
+    appendFileSync(
+      join(dir, CONFIG_FILE),
+      `\n[[detectors]]\nkind = "smiles"\nname = "structure"\nprefix = "MOL"\nmode = "${SMILES}"\n`,
+    );
+    mkdirSync(join(dir, DENYLIST_DIR));
+    writeFileSync(
+      join(dir, DENYLIST_DIR, 'bench.hmac'),
+      `${denylistDigest(loadKey(dir, store), ASPIRIN_KEY)}\n`,
+    );
+  }
   const running = await serve(dir, {
     store,
     tlsKeys,

@@ -9,6 +9,9 @@ import { isRecord } from './engine/stream.ts';
 import { createInterceptor, forwarder, type Forward } from './intercept.ts';
 import { loadKey } from './key.ts';
 import type { SecretStore } from './keychain.ts';
+import { prepareSmiles } from './molecules/prepare.ts';
+import type { RDKitModule } from './molecules/rdkit.ts';
+import type { SmilesMode } from './molecules/smiles.ts';
 import { LISTEN_HOST, startProxy, type Proxy } from './proxy.ts';
 import { createScrubber, type Decision } from './scrub.ts';
 
@@ -36,6 +39,8 @@ export interface Status {
   readonly port: number;
   readonly startedAt: string;
   readonly detectors: readonly string[];
+  /** The smiles detector's mode and denylist size, when one is configured (3.6). */
+  readonly structures?: { readonly mode: SmilesMode; readonly denylist: number };
   readonly requests: Readonly<Record<Decision['action'], number>>;
   readonly hits: Readonly<Record<string, number>>;
 }
@@ -58,6 +63,8 @@ export interface ServeDeps {
   /** Where requests go once scrubbed: the real hosts unless a test points them elsewhere. */
   readonly forward?: Forward;
   readonly now?: () => Date;
+  /** Loads RDKit for a smiles detector: the molecules folder unless a test says otherwise. */
+  readonly loadRDKit?: () => Promise<RDKitModule>;
 }
 
 export interface Running {
@@ -189,7 +196,9 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   const config = loadConfig(dir);
   const certs = loadCertificates(dir, deps.tlsKeys);
   const requests = { forwarded: 0, tokenized: 0, blocked: 0 };
-  const detectors = [...config.detectors.map((detector) => detector.name), OWN_KEY_DETECTOR];
+  // Known once the key is read, since the smiles detector matches its denylist with the key.
+  let detectorNames: readonly string[] = [];
+  let structures: Status['structures'];
   const audit = openAudit(dir);
   // A line that can't be written is said on stderr, then thrown: what it describes mustn't happen.
   const record = (entry: Readonly<Record<string, unknown>>) => {
@@ -219,17 +228,26 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   let proxy: Proxy;
   try {
     await portFree(config.port);
+    // RDKit and the denylist load before the key, so a start that can't succeed asks no password.
+    const smiles =
+      config.smiles === undefined
+        ? undefined
+        : await prepareSmiles(dir, config.smiles, deps.loadRDKit);
     const key = loadKey(dir, deps.store);
+    const detectors =
+      smiles === undefined ? config.detectors : [...config.detectors, smiles.detector(key)];
+    detectorNames = [...detectors.map((detector) => detector.name), OWN_KEY_DETECTOR];
+    structures = smiles && { mode: smiles.mode, denylist: smiles.entries };
     record({
       time: now().toISOString(),
       event: 'start',
       version: deps.version,
       pid: process.pid,
-      detectors,
+      detectors: detectorNames,
     });
     const handler = createScrubber({
       key,
-      detectors: config.detectors,
+      detectors,
       trust: config.trust,
       forward: deps.forward ?? forwarder(),
       report: (decision) => {
@@ -264,7 +282,8 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
     pid: process.pid,
     port,
     startedAt,
-    detectors,
+    detectors: detectorNames,
+    ...(structures === undefined ? {} : { structures }),
     requests,
     hits,
   });

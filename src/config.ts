@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse, TomlError } from 'smol-toml';
-import { buildDetectors, type Detector, type DetectorConfig } from './engine/detector.ts';
+import { buildDetectors, checkIdentities, type Detector } from './engine/detector.ts';
+import type { PatternConfig } from './engine/detectors/pattern.ts';
 import { isRecord } from './engine/stream.ts';
+import { DEFAULT_SMILES_MODE, SMILES_MODES, type SmilesConfig } from './molecules/smiles.ts';
 import { trustRule, type TrustOptions } from './engine/trust.ts';
 
 export const CONFIG_FILE = 'config.toml';
@@ -42,6 +44,13 @@ export const DEFAULT_CONFIG = `# amygdala configuration. No secrets live here: t
 # pattern = 'CUST-\\d{4,}'
 # ignore_case = false
 
+# Chemical structures written as SMILES. Needs RDKit: npm run add-molecules
+# [[detectors]]
+# kind = "smiles"
+# name = "structure"
+# prefix = "MOL"
+# mode = "denylist"                  # only listed structures; "all" replaces every one
+
 [restore]
 # trusted_tools = ["Read", "Bash"]   # leave out to use the built-in list
 trusted_prefixes = []                # e.g. "mcp__plugin_myops_myops__"
@@ -65,7 +74,10 @@ intercept_hosts = [
 `;
 
 export interface Config {
+  /** The pattern detectors, built. */
   readonly detectors: readonly Detector[];
+  /** The smiles detector's entry: serve builds it once RDKit, the denylist and the key are loaded. */
+  readonly smiles: SmilesConfig | undefined;
   readonly trust: TrustOptions;
   readonly interceptHosts: readonly string[];
   readonly port: number;
@@ -157,21 +169,19 @@ class Table {
   }
 }
 
-function detectorsFrom(root: Table): Detector[] {
-  const entries = root.tables('detectors');
-  if (entries.length === 0) {
-    throw new ConfigError(root.file, 'no detectors configured: add a [[detectors]] entry');
-  }
-  const configs = entries.map((entry, i): DetectorConfig => {
-    const table = new Table(root.file, `detectors[${String(i)}]`, entry, [
-      'kind',
-      'name',
-      'prefix',
-      'pattern',
-      'ignore_case',
-    ]);
-    const kind = table.string('kind');
-    if (kind !== 'pattern') throw table.error('kind', `unknown detector kind "${kind}"`);
+// The keys each kind of [[detectors]] entry may have.
+const DETECTOR_KEYS = {
+  pattern: ['kind', 'name', 'prefix', 'pattern', 'ignore_case'],
+  smiles: ['kind', 'name', 'prefix', 'mode'],
+};
+const ANY_DETECTOR_KEY = [...new Set(Object.values(DETECTOR_KEYS).flat())];
+
+function entryFrom(root: Table, entry: unknown, i: number): PatternConfig | SmilesConfig {
+  const path = `detectors[${String(i)}]`;
+  const any = new Table(root.file, path, entry, ANY_DETECTOR_KEY);
+  const kind = any.string('kind');
+  if (kind === 'pattern') {
+    const table = new Table(root.file, path, entry, DETECTOR_KEYS.pattern);
     return {
       kind,
       name: table.string('name'),
@@ -179,19 +189,45 @@ function detectorsFrom(root: Table): Detector[] {
       pattern: table.string('pattern'),
       ignoreCase: table.has('ignore_case') && table.boolean('ignore_case'),
     };
-  });
-  // buildDetectors checks entries against each other (duplicates), so the first prefix of the list
-  // that fails to build names the entry at fault.
+  }
+  if (kind === 'smiles') {
+    const table = new Table(root.file, path, entry, DETECTOR_KEYS.smiles);
+    return {
+      kind,
+      name: table.string('name'),
+      prefix: table.string('prefix'),
+      mode: table.has('mode') ? table.oneOf('mode', SMILES_MODES) : DEFAULT_SMILES_MODE,
+    };
+  }
+  throw any.error('kind', `unknown detector kind "${kind}"`);
+}
+
+function detectorsFrom(root: Table): Pick<Config, 'detectors' | 'smiles'> {
+  const entries = root.tables('detectors');
+  if (entries.length === 0) {
+    throw new ConfigError(root.file, 'no detectors configured: add a [[detectors]] entry');
+  }
+  const configs = entries.map((entry, i) => entryFrom(root, entry, i));
+  // Entries are checked against the ones before them (duplicates), so the first prefix of the
+  // list that fails names the entry at fault.
   configs.forEach((config, i) => {
     try {
-      buildDetectors(configs.slice(0, i + 1));
+      checkIdentities(configs.slice(0, i + 1));
+      if (config.kind === 'pattern') buildDetectors([config]);
+      else if (configs.slice(0, i).some((earlier) => earlier.kind === 'smiles')) {
+        throw new Error('only one smiles detector is allowed');
+      }
     } catch (error) {
       throw new ConfigError(root.file, `detectors[${String(i)}]: ${(error as Error).message}`, {
         cause: error,
       });
     }
   });
-  return [...buildDetectors(configs)];
+  const patterns = configs.filter((config) => config.kind === 'pattern');
+  return {
+    detectors: [...buildDetectors(patterns)],
+    smiles: configs.find((config) => config.kind === 'smiles'),
+  };
 }
 
 function trustFrom(root: Table): TrustOptions {
@@ -271,7 +307,7 @@ function rootOf(text: string, file: string): Table {
 export function parseConfig(text: string, file: string): Config {
   const root = rootOf(text, file);
   return {
-    detectors: detectorsFrom(root),
+    ...detectorsFrom(root),
     trust: trustFrom(root),
     interceptHosts: hostsFrom(root),
     port: portFrom(root),
