@@ -22,6 +22,13 @@ export const DEFAULT_PORT = 47_070;
 const MIN_PORT = 1024;
 const MAX_PORT = 65_535;
 const PROXY_KEYS = ['intercept_hosts', 'port'];
+const CLAUDE_KEYS = ['bedrock'];
+/** What the `claude` function does when CLAUDE_CODE_USE_BEDROCK is on (decision 37). */
+export const BEDROCK_CHOICES = ['without-amygdala', 'refuse'] as const;
+export type BedrockChoice = (typeof BEDROCK_CHOICES)[number];
+// Bedrock sends prompts to AWS, which keeps none and shares none with the model's maker, and a
+// Bedrock-mode Claude Code sends nothing to Anthropic (measured 12-07, #76): so step aside.
+export const DEFAULT_BEDROCK: BedrockChoice = 'without-amygdala';
 const HOST_NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 
 /** What `amygdala init` writes. Its example detector is commented out, so it won't load until edited. */
@@ -39,6 +46,14 @@ export const DEFAULT_CONFIG = `# amygdala configuration. No secrets live here: t
 # trusted_tools = ["Read", "Bash"]   # leave out to use the built-in list
 trusted_prefixes = []                # e.g. "mcp__plugin_myops_myops__"
 
+[claude]
+# What \`claude\` does when CLAUDE_CODE_USE_BEDROCK is on. Claude Code then sends prompts to
+# Amazon Bedrock, not to Anthropic. amygdala can't scan that traffic (each request is signed
+# with your AWS key), so it steps aside or refuses.
+#   "without-amygdala"  run Claude Code on Bedrock without amygdala, with a one-line note
+#   "refuse"            stop and say why; \`command claude\` runs that one session anyway
+bedrock = "without-amygdala"
+
 [proxy]
 port = 47070                         # 1024-65535; a second data folder needs its own
 intercept_hosts = [
@@ -54,6 +69,7 @@ export interface Config {
   readonly trust: TrustOptions;
   readonly interceptHosts: readonly string[];
   readonly port: number;
+  readonly bedrock: BedrockChoice;
 }
 
 /** The config can't be used; the message names the file and the key at fault. */
@@ -122,6 +138,16 @@ class Table {
       throw this.error(key, 'must be a list of strings');
     }
     return value;
+  }
+
+  /** The value at `key`, which must be one of `choices`. */
+  oneOf<Choice extends string>(key: string, choices: readonly Choice[]): Choice {
+    const value = this.#fields[key];
+    const choice = choices.find((option) => option === value);
+    if (choice === undefined) {
+      throw this.error(key, `must be ${choices.map((option) => `"${option}"`).join(' or ')}`);
+    }
+    return choice;
   }
 
   tables(key: string): unknown[] {
@@ -217,6 +243,12 @@ function portFrom(root: Table): number {
   return port;
 }
 
+function bedrockFrom(root: Table): BedrockChoice {
+  const table = root.table('claude', CLAUDE_KEYS);
+  if (!table?.has('bedrock')) return DEFAULT_BEDROCK;
+  return table.oneOf('bedrock', BEDROCK_CHOICES);
+}
+
 /** The top-level table of the TOML in `text`, its keys checked. */
 function rootOf(text: string, file: string): Table {
   let document: unknown;
@@ -232,7 +264,7 @@ function rootOf(text: string, file: string): Table {
       { cause: error },
     );
   }
-  return new Table(file, '', document, ['detectors', 'restore', 'proxy']);
+  return new Table(file, '', document, ['detectors', 'restore', 'claude', 'proxy']);
 }
 
 /** The config in `text`, fully checked; `file` only names where it came from in errors. */
@@ -243,6 +275,7 @@ export function parseConfig(text: string, file: string): Config {
     trust: trustFrom(root),
     interceptHosts: hostsFrom(root),
     port: portFrom(root),
+    bedrock: bedrockFrom(root),
   };
 }
 

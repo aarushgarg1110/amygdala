@@ -276,9 +276,9 @@ function runShellInit(options: readonly string[], deps: MainDeps): Outcome {
   if (extra !== undefined) return unknownOption('shell-init', extra);
   const dir = dataDir(deps.env);
   try {
-    const { port } = loadConfig(dir);
+    const { port, bedrock } = loadConfig(dir);
     const { node, entry } = deps.launch;
-    return { exitCode: 0, stdout: shellFunction({ dir, port, node, entry }), stderr: '' };
+    return { exitCode: 0, stdout: shellFunction({ dir, port, node, entry, bedrock }), stderr: '' };
   } catch (error) {
     // Read-only, so any failure is reported: it runs at every shell start, where a crash helps no one.
     return {
