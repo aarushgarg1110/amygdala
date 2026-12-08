@@ -104,15 +104,23 @@ describe('smiles detector', () => {
   });
 
   // #100: a word glued on by a dot, a hyphen or a slash. Rows are #100's.
-  test.skip.each(['/data/A.csv', 'A.smi', 'A-based compounds', 'A-containing', 'A/out'])(
+  test.each(['/data/A.csv', 'A.smi', 'A-based compounds', 'A-containing', 'A/out'])(
     'finds the structure, exactly, with a word behind it: %s (1)',
-    () => undefined,
+    (setting) => {
+      expect(found(setting.replace('A', ASPIRIN))).toEqual([ASPIRIN]);
+    },
   );
-  test.skip.each(['abs.A', 'nbs-A', 'lib/A'])(
+
+  test.each(['abs.A', 'nbs-A', 'lib/A'])(
     'finds the structure, exactly, with a word in front of it: %s (2)',
-    () => undefined,
+    (setting) => {
+      expect(found(setting.replace('A', ASPIRIN))).toEqual([ASPIRIN]);
+    },
   );
-  test.skip('reads a mixture whose last fragment is letters only whole (3)', () => undefined);
+
+  test('reads a mixture whose last fragment is letters only whole (3)', () => {
+    expect(found('CCCCCCCC.CCN')).toEqual(['CCCCCCCC.CCN']);
+  });
 
   test('misses a percent-encoded structure, a documented limit (2)', () => {
     expect(found(`https://x.test/q?smiles=${encodeURIComponent(ASPIRIN)}&n=1`)).toEqual([]);

@@ -66,11 +66,29 @@ describe('structure candidates', () => {
   });
 
   // #100: a word glued on by a dot, a hyphen or a slash. Rows are #100's.
-  test.skip('offers the whole run, then without the word in front, then without the word behind (5)', () =>
-    undefined);
-  test.skip.each(['C1CC-CCCCCCCCCC', 'C1CC=CCCCCCCCCC'])(
+  test('offers the whole run, then without the word in front, then without the word behind (5)', () => {
+    // Act
+    const [run] = candidatesIn(`lib/${ASPIRIN}.csv`);
+
+    // Assert
+    expect(run?.map((reading) => reading.smiles)).toEqual([
+      `b/${ASPIRIN}.cs`,
+      `${ASPIRIN}.cs`,
+      `b/${ASPIRIN}`,
+      ASPIRIN,
+    ]);
+    expect(run?.at(-1)).toEqual({ start: 4, end: 4 + ASPIRIN.length, smiles: ASPIRIN });
+  });
+
+  test('ends a reading on an atom again once the word behind is cut off (1)', () => {
+    expect(readings(`${ASPIRIN}..csv`)).toEqual([[`${ASPIRIN}..cs`, ASPIRIN]]);
+  });
+
+  test.each(['C1CC-CCCCCCCCCC', 'C1CC=CCCCCCCCCC', 'CCCCCCCCC.C1CC'])(
     'offers no reading of the tail of %s (4)',
-    () => undefined,
+    (text) => {
+      expect(readings(text)).toEqual([[text]]);
+    },
   );
 
   test('checks a run of MAX_CANDIDATE_CHARS and throws on a longer one (10)', () => {

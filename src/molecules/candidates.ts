@@ -15,9 +15,14 @@ const RUN = String.raw`${ATOM}(?:${BODY}*${END})?`;
 const RUNS = new RegExp(RUN, 'g');
 const RUN_AT_START = new RegExp(`^${RUN}`);
 const ATOMS = new RegExp(ATOM, 'g');
-// A key in front of a value, as in smiles=... or smiles:...; letters only, so a bond inside a
-// structure is never taken for one.
-const KEY = /^[A-Za-z]+[=:]/;
+// A word glued in front: a key (smiles=, smiles:) or a word joined by a dot, hyphen or slash
+// (lib/...); letters only, so a bond inside a structure is never taken for one (#100).
+const KEY = /^[A-Za-z]+[=:./\\-]/;
+// A word glued behind by a dot, hyphen or slash (.csv, -based, /out); letters only, so a real
+// fragment such as .[Na+] or .c1ccccc1 is never cut off (#100).
+const TAIL = /[./\\-][A-Za-z]+$/;
+// What END leaves off: bonds, dots, an open branch, a ring-closure "%" without its digits.
+const NOT_AN_END = /[-=#$:/\\.(%]+$/;
 
 /** One way to read a run: the text RDKit is given, and the part of the input a match replaces. */
 export interface Reading {
@@ -56,11 +61,33 @@ const unescaped = (reading: Reading): Reading | undefined =>
     ? { ...reading, smiles: reading.smiles.replaceAll('\\\\', '\\') }
     : undefined;
 
-/** The readings of one run, in the order to try them: as found, then each retry (#97). */
+const withoutTail = (reading: Reading): Reading | undefined => {
+  const tail = TAIL.exec(reading.smiles);
+  if (tail === null) return undefined;
+  // What is left starts on the run's first atom; only its end may need trimming again.
+  const value = reading.smiles.slice(0, tail.index).replace(NOT_AN_END, '');
+  return { start: reading.start, end: reading.start + value.length, smiles: value };
+};
+
+/** A reading as it is, without an unbalanced ")", and each of those with "\\" read as "\". */
+const variantsOf = (base: Reading | undefined): (Reading | undefined)[] => {
+  if (base === undefined) return [];
+  const closed = withoutUnbalancedClose(base);
+  return [base, closed, unescaped(base), unescaped(closed)];
+};
+
+/**
+ * The readings of one run, in the order to try them (#97, #100): the whole run, then without a
+ * word in front, then without a word behind, each with the ")" and "\\" retries.
+ */
 function readingsOf(found: Reading): Reading[] {
-  const plain = [found, withoutUnbalancedClose(found)];
-  const keyed = plain.map(afterKey).filter((reading) => reading !== undefined);
-  const ordered = [...plain, ...plain.map(unescaped), ...keyed, ...keyed.map(unescaped)].filter(
+  const front = afterKey(found);
+  const ordered = [
+    ...variantsOf(found),
+    ...variantsOf(front),
+    ...variantsOf(withoutTail(found)),
+    ...variantsOf(front && withoutTail(front)),
+  ].filter(
     (reading): reading is Reading =>
       reading !== undefined && atomsIn(reading.smiles) >= MIN_HEAVY_ATOMS,
   );
