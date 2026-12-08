@@ -19,6 +19,8 @@ export interface ProxyOptions {
   readonly port?: number;
   readonly interceptHosts: readonly string[];
   readonly intercept: Intercept;
+  /** Told of each tunnel before it opens; if it throws, the tunnel is refused (B4's audit). */
+  readonly onTunnel?: (host: string, port: number) => void;
 }
 
 export interface Proxy {
@@ -72,6 +74,13 @@ export async function startProxy(options: ProxyOptions): Promise<Proxy> {
     }
     if (intercepted.has(target.host)) {
       options.intercept(target.host, target.port, client, head);
+      return;
+    }
+    try {
+      options.onTunnel?.(target.host, target.port);
+    } catch {
+      // A tunnel that couldn't be recorded must not open.
+      client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
       return;
     }
     tunnel(target.host, target.port, client, head, track);

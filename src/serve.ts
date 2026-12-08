@@ -1,6 +1,7 @@
 import { chmodSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
+import { openAudit } from './audit.ts';
 import { loadCertificates } from './cert-store.ts';
 import { loadConfig } from './config.ts';
 import { OWN_KEY_DETECTOR } from './engine/detectors/own-key.ts';
@@ -50,8 +51,10 @@ export interface ServeDeps {
   readonly store: SecretStore;
   readonly tlsKeys: SecretStore;
   readonly version: string;
-  /** Receives one line per request, and the start; never a value. */
+  /** Receives the start, errors and, unless `logRequests` is false, one line per request; never a value. */
   readonly log: (line: string) => void;
+  /** Off under the LaunchAgent, where the audit file holds the per-request lines (B4). */
+  readonly logRequests?: boolean;
   /** Where requests go once scrubbed: the real hosts unless a test points them elsewhere. */
   readonly forward?: Forward;
   readonly now?: () => Date;
@@ -162,6 +165,20 @@ export function logLine(decision: Decision, at: Date): string {
   return `${at.toISOString()} ${decision.action} ${decision.host} ${decision.method} ${decision.path}${hits}${thread}${reason}`;
 }
 
+/** A decision as one audit line: what happened, never what the request held. */
+const auditEntry = (decision: Decision, at: Date) => ({
+  time: at.toISOString(),
+  action: decision.action,
+  host: decision.host,
+  method: decision.method,
+  path: decision.path,
+  hits: decision.hits,
+  images: decision.images,
+  documents: decision.documents,
+  thread: decision.thread,
+  ...(decision.reason === undefined ? {} : { reason: decision.reason }),
+});
+
 /**
  * The proxy for the data folder `dir`, in this process. The control socket is taken first, as
  * the folder's lock; then the port is checked; the key comes last, so the password dialog appears
@@ -172,6 +189,17 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   const config = loadConfig(dir);
   const certs = loadCertificates(dir, deps.tlsKeys);
   const requests = { forwarded: 0, tokenized: 0, blocked: 0 };
+  const detectors = [...config.detectors.map((detector) => detector.name), OWN_KEY_DETECTOR];
+  const audit = openAudit(dir);
+  // A line that can't be written is said on stderr, then thrown: what it describes mustn't happen.
+  const record = (entry: Readonly<Record<string, unknown>>) => {
+    try {
+      audit.write(entry);
+    } catch (error) {
+      deps.log(`${now().toISOString()} ${(error as Error).message}`);
+      throw error;
+    }
+  };
   const hits: Record<string, number> = {};
   // Filled in once the proxy is up; until then the socket answers NOT_YET.
   const live: { status?: () => Status } = {};
@@ -192,23 +220,35 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   try {
     await portFree(config.port);
     const key = loadKey(dir, deps.store);
+    record({
+      time: now().toISOString(),
+      event: 'start',
+      version: deps.version,
+      pid: process.pid,
+      detectors,
+    });
     const handler = createScrubber({
       key,
       detectors: config.detectors,
       trust: config.trust,
       forward: deps.forward ?? forwarder(),
       report: (decision) => {
+        const at = now();
+        record(auditEntry(decision, at));
         requests[decision.action] += 1;
         for (const [name, count] of Object.entries(decision.hits)) {
           hits[name] = (hits[name] ?? 0) + count;
         }
-        deps.log(logLine(decision, now()));
+        if (deps.logRequests !== false) deps.log(logLine(decision, at));
       },
     });
     proxy = await startProxy({
       port: config.port,
       interceptHosts: config.interceptHosts,
       intercept: createInterceptor({ keyPem: certs.keyPem, certPem: certs.certPem, handler }),
+      onTunnel: (host, tunnelPort) => {
+        record({ time: now().toISOString(), action: 'tunneled', host, port: tunnelPort });
+      },
     });
   } catch (error) {
     // Nothing may stay listening after a refused start, the lock included.
@@ -217,7 +257,6 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   }
 
   const startedAt = now().toISOString();
-  const detectors = [...config.detectors.map((detector) => detector.name), OWN_KEY_DETECTOR];
   const { port } = proxy;
   live.status = () => ({
     running: true,
@@ -237,6 +276,11 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
     socket,
     close: async () => {
       await proxy.close();
+      try {
+        record({ time: now().toISOString(), event: 'stop' });
+      } catch {
+        // Already said on stderr; a stop must still complete.
+      }
       await release(control, clients, socket);
     },
   };
