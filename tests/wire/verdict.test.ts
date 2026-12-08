@@ -188,3 +188,111 @@ describe('leak', () => {
     expect(report).not.toMatch(/^INVALID: /m);
   });
 });
+
+// D2a (#80): the control by place, and the run's mode. Rows are #80's.
+describe('control by place', () => {
+  const GREP_OFF = { route: 'grep', value: 'CUST-314159265', place: /tool_result/ };
+  const HISTORY_OFF = {
+    route: 'history',
+    value: 'CUST-271828182',
+    place: /assistant text/,
+    fullHistoryOnly: true,
+  };
+  const GREP_ON = { route: 'grep', value: 'CUST-141421356', place: /tool_result/ };
+  const HISTORY_ON = { ...HISTORY_OFF, value: 'CUST-173205080' };
+  const model = (n: number, messages: object[], thread: boolean) =>
+    sent(n, JSON.stringify({ ...(thread ? { thread: { id: 'th_1' } } : {}), messages }));
+  const user = (text: string) => ({ role: 'user', content: [{ type: 'text', text }] });
+  const assistant = (text: string) => ({ role: 'assistant', content: [{ type: 'text', text }] });
+  const result = (text: string) => ({
+    role: 'user',
+    content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: text }],
+  });
+  /** Off and on runs in `mode`; the off-run's requests as given, the on-run's three clean. */
+  const runs = (
+    offRequests: Recorded[],
+    { thread = false, onThread }: { thread?: boolean; onThread?: boolean } = {},
+  ) =>
+    verdict({
+      off: { planted: [GREP_OFF, HISTORY_OFF], requests: offRequests },
+      on: {
+        planted: [GREP_ON, HISTORY_ON],
+        requests: [1, 2, 3].map((n) =>
+          model(n, [user(`CUST_${String(n)}a9f3`)], onThread ?? thread),
+        ),
+        reply: `${GREP_ON.value}\n${HISTORY_ON.value}`,
+        decisions: DECISIONS,
+      },
+      tunneled: [],
+    });
+  const fullHistory = [
+    model(1, [user(`say ${HISTORY_OFF.value}`)], false),
+    model(2, [user('say it'), assistant(HISTORY_OFF.value), result(GREP_OFF.value)], false),
+  ];
+
+  test('accepts a value found in its named place', () => {
+    const { exitCode, report } = runs(fullHistory);
+    expect(exitCode).toBe(EXIT_PASS);
+    expect(report).toContain('mode: off full-history, on full-history\n');
+  });
+
+  test('is invalid when a value is found only outside its named place, naming both (3)', () => {
+    // Arrange: the Grep ID reached the wire, but only in the prompt, never as a tool result.
+    const requests = [
+      model(1, [user(`grep for ${GREP_OFF.value}`)], false),
+      model(2, [assistant(HISTORY_OFF.value)], false),
+    ];
+
+    // Act
+    const { exitCode, report } = runs(requests);
+
+    // Assert
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report).toContain(
+      'the off-run carried CUST-314159265 (grep) only at messages[0] user text, not at tool_result, so the route never happened',
+    );
+    expect(report).toContain('grep     missing');
+  });
+
+  test('does not expect a full-history route in a thread-mode run (4)', () => {
+    const requests = [model(1, [user('go')], true), model(2, [result(GREP_OFF.value)], true)];
+    const { exitCode, report } = runs(requests, { thread: true });
+    expect(exitCode).toBe(EXIT_PASS);
+    expect(report).toContain('history  not sent again (thread mode)  0 hits  whole');
+    expect(report).not.toContain('CUST-271828182');
+  });
+
+  test('expects a full-history route in a full-history run (4)', () => {
+    const requests = [model(1, [user(HISTORY_OFF.value), result(GREP_OFF.value)], false)];
+    const { exitCode, report } = runs(requests);
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report).toContain(
+      'the off-run carried CUST-271828182 (history) only at messages[0] user text, not at assistant text',
+    );
+  });
+
+  test('is invalid when the off and on runs ran in different modes (5)', () => {
+    const { exitCode, report } = runs(fullHistory, { onThread: true });
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report).toContain(
+      "the off-run ran in full-history mode but the on-run in thread mode, so the control doesn't cover the same routes",
+    );
+  });
+
+  test('still counts an on-run hit as a leak wherever it sits', () => {
+    const report = verdict({
+      off: { planted: [GREP_OFF], requests: fullHistory },
+      on: {
+        planted: [GREP_ON],
+        requests: [model(1, [assistant(GREP_ON.value)], false), sent(2, 'x'), sent(3, 'y')],
+        reply: GREP_ON.value,
+        decisions: DECISIONS,
+      },
+      tunneled: [],
+    });
+    expect(report.exitCode).toBe(EXIT_LEAK);
+    expect(report.report).toContain(
+      "LEAK CUST-141421356 (grep) as plain in the on-run's request 1 (POST api.anthropic.com/v1/messages), messages[0] assistant text",
+    );
+  });
+});

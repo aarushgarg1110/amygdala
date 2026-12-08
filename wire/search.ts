@@ -24,15 +24,25 @@ export interface Recorded {
 export interface Planted {
   readonly route: string;
   readonly value: string;
+  /** Where the off-run must find it (matched against a hit's `where`); anywhere when left out. */
+  readonly place?: RegExp;
+  /** Sent only when Claude Code resends the whole conversation, never in thread mode. */
+  readonly fullHistoryOnly?: boolean;
 }
 
 /** A planted value found in a request: the first form that matched, and where. */
 export interface Hit extends Planted {
   readonly form: string;
   readonly request: Recorded;
-  /** `url`, `header <name>` or `body`. */
+  /**
+   * `url`, `header <name>` or `body`; in a messages request, the part instead: a top-level key,
+   * or `messages[i] <role> <block>`, prefixed `subagent ` when a subagent sent it.
+   */
   readonly where: string;
 }
+
+/** Thread mode sends only what is new; full-history mode resends the whole conversation. */
+export type Mode = 'thread' | 'full-history' | 'no model requests';
 
 /** A request whose body couldn't be decoded, so a search of it proves nothing. */
 export interface Undecodable {
@@ -51,6 +61,9 @@ export const MIN_VALUE_BYTES = 8;
 const BASE64_OFFSETS = [0, 1, 2];
 const BITS_PER_BYTE = 8;
 const BITS_PER_BASE64_CHAR = 6;
+// Claude Code marks a subagent's requests with this header, and context it adds with this tag.
+const AGENT_HEADER = 'x-claude-code-agent-id';
+const SYSTEM_REMINDER = '<system-reminder>';
 const UPPER_A = 0x41;
 const UPPER_Z = 0x5a;
 const CASE_BIT = 0x20;
@@ -149,9 +162,76 @@ function decoded(request: Recorded): { body: Buffer } | { reason: string } {
   return { body };
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** `body` as JSON, or undefined when it isn't. */
+function json(body: Buffer): unknown {
+  try {
+    return JSON.parse(body.toString('utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+/** A block's name in a place: its type, with the tool it ran or a system reminder it holds. */
+function blockName(block: unknown, tools: ReadonlyMap<string, string>): string {
+  if (!isRecord(block)) return 'content';
+  if (block.type === 'tool_result') {
+    return `tool_result(${tools.get(String(block.tool_use_id)) ?? 'unknown tool'})`;
+  }
+  if (block.type === 'tool_use') return `tool_use(${String(block.name)})`;
+  const reminder = typeof block.text === 'string' && block.text.includes(SYSTEM_REMINDER);
+  return `${String(block.type)}${reminder ? ' (system-reminder)' : ''}`;
+}
+
 /**
- * Every place a planted value appears in `requests`: the URL, each header and the decoded body,
- * one hit per value and place, named by the first form that matches there.
+ * A messages request cut into named parts, each serialized on its own: the top-level keys, then
+ * every block of every message. Undefined for any other body.
+ */
+function messageParts(body: Buffer, request: Recorded): [string, Buffer][] | undefined {
+  const parsed = json(body);
+  if (!isRecord(parsed) || !Array.isArray(parsed.messages)) return undefined;
+  const tag = request.headers.some(([name]) => name.toLowerCase() === AGENT_HEADER)
+    ? 'subagent '
+    : '';
+  const parts: [string, Buffer][] = Object.entries(parsed)
+    .filter(([key]) => key !== 'messages')
+    .map(([key, value]) => [`${tag}${key}`, Buffer.from(JSON.stringify(value))]);
+  // A tool_result names its tool only through the tool_use before it, in this request or not at all.
+  const tools = new Map<string, string>();
+  parsed.messages.forEach((message: unknown, at) => {
+    const role = isRecord(message) ? String(message.role) : 'unknown';
+    const content = isRecord(message) ? message.content : message;
+    const blocks = Array.isArray(content) ? content : [content];
+    for (const block of blocks) {
+      if (isRecord(block) && block.type === 'tool_use')
+        tools.set(String(block.id), String(block.name));
+      const name = typeof block === 'string' ? 'text' : blockName(block, tools);
+      parts.push([
+        `${tag}messages[${String(at)}] ${role} ${name}`,
+        Buffer.from(JSON.stringify(block)),
+      ]);
+    }
+  });
+  return parts;
+}
+
+type Searched = { planted: Planted; needles: Needle[] }[];
+
+/** The first form of each planted value in `text`. */
+function matches(text: Buffer, searched: Searched): { planted: Planted; form: string }[] {
+  const lower = folded(text);
+  return searched.flatMap(({ planted, needles }) => {
+    const match = needles.find((needle) => (needle.anyCase ? lower : text).includes(needle.bytes));
+    return match === undefined ? [] : [{ planted, form: match.form }];
+  });
+}
+
+/**
+ * Every place a planted value appears in `requests`: the URL, each header and the decoded body
+ * (a messages request part by part), one hit per value and place, named by the first form that
+ * matches there.
  */
 export function search(requests: readonly Recorded[], planted: readonly Planted[]): Found {
   const searched = planted.map((value) => ({ planted: value, needles: forms(value.value) }));
@@ -162,23 +242,43 @@ export function search(requests: readonly Recorded[], planted: readonly Planted[
     if ('reason' in result) undecodable.push({ request, reason: result.reason });
     // A body that can't be decoded is still searched as it came: a hit there is still a hit.
     const body = 'body' in result ? result.body : request.body;
+    const parts = messageParts(body, request);
     const places: [string, Buffer][] = [
       ['url', Buffer.from(request.url)],
       ...request.headers.map(([name, value]): [string, Buffer] => [
         `header ${name}`,
         Buffer.from(`${name}: ${value}`),
       ]),
-      ['body', body],
+      ...(parts ?? [['body', body]]),
     ];
+    const inBody = new Set<Planted>();
     for (const [where, text] of places) {
-      const lower = folded(text);
-      for (const { planted: value, needles } of searched) {
-        const match = needles.find((needle) =>
-          (needle.anyCase ? lower : text).includes(needle.bytes),
-        );
-        if (match !== undefined) hits.push({ ...value, form: match.form, request, where });
+      for (const match of matches(text, searched)) {
+        hits.push({ ...match.planted, form: match.form, request, where });
+        if (where !== 'url' && !where.startsWith('header ')) inBody.add(match.planted);
+      }
+    }
+    // A form that only the raw body holds (split across parts, say) is still a hit.
+    if (parts !== undefined) {
+      for (const match of matches(body, searched)) {
+        if (!inBody.has(match.planted)) {
+          hits.push({ ...match.planted, form: match.form, request, where: 'body' });
+        }
       }
     }
   }
   return { hits, undecodable };
+}
+
+/** How a run's Claude Code sent its conversation: thread mode when any request names a thread. */
+export function modeOf(requests: readonly Recorded[]): Mode {
+  const bodies = requests.map((request) => {
+    const result = decoded(request);
+    return json('body' in result ? result.body : request.body);
+  });
+  const model = bodies.filter((body) => isRecord(body) && Array.isArray(body.messages));
+  if (model.length === 0) return 'no model requests';
+  return model.some((body) => isRecord(body) && body.thread !== undefined)
+    ? 'thread'
+    : 'full-history';
 }
