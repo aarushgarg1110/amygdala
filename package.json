@@ -22,7 +22,8 @@
     "test": "vitest run",
     "coverage": "vitest run --coverage",
     "check": "npm run typecheck && npm run lint && npm run format && npm run coverage",
-    "wire-test": "node wire/run.ts"
+    "wire-test": "node wire/run.ts",
+    "bench": "node wire/bench.ts"
   },
   "repository": {
     "type": "git",
