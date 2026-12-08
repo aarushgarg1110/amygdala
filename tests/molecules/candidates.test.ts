@@ -65,6 +65,14 @@ describe('structure candidates', () => {
     expect(readings('smiles==CCCCCCCCC')).toEqual([['s==CCCCCCCCC']]);
   });
 
+  // #100: a word glued on by a dot, a hyphen or a slash. Rows are #100's.
+  test.skip('offers the whole run, then without the word in front, then without the word behind (5)', () =>
+    undefined);
+  test.skip.each(['C1CC-CCCCCCCCCC', 'C1CC=CCCCCCCCCC'])(
+    'offers no reading of the tail of %s (4)',
+    () => undefined,
+  );
+
   test('checks a run of MAX_CANDIDATE_CHARS and throws on a longer one (10)', () => {
     // Assemble
     const longest = 'C'.repeat(MAX_CANDIDATE_CHARS);

@@ -103,6 +103,17 @@ describe('smiles detector', () => {
     expect(found(text)).toEqual(structures);
   });
 
+  // #100: a word glued on by a dot, a hyphen or a slash. Rows are #100's.
+  test.skip.each(['/data/A.csv', 'A.smi', 'A-based compounds', 'A-containing', 'A/out'])(
+    'finds the structure, exactly, with a word behind it: %s (1)',
+    () => undefined,
+  );
+  test.skip.each(['abs.A', 'nbs-A', 'lib/A'])(
+    'finds the structure, exactly, with a word in front of it: %s (2)',
+    () => undefined,
+  );
+  test.skip('reads a mixture whose last fragment is letters only whole (3)', () => undefined);
+
   test('misses a percent-encoded structure, a documented limit (2)', () => {
     expect(found(`https://x.test/q?smiles=${encodeURIComponent(ASPIRIN)}&n=1`)).toEqual([]);
   });
