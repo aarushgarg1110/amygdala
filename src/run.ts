@@ -10,7 +10,7 @@ import type { Forward } from './intercept.ts';
 import { KeyError } from './key.ts';
 import { KeychainError, MacKeychain, tlsKeyStore } from './keychain.ts';
 import { runProcess } from './process.ts';
-import { SHELLS, shellFunction } from './shell.ts';
+import { refusingFunction, SHELLS, setupLine, shellFunction } from './shell.ts';
 import { queryStatus, serve, ServeError, type Running, type Status } from './serve.ts';
 
 /** What a command prints and the code it exits with; the entry point does the writing. */
@@ -99,8 +99,8 @@ Commands:
   stop       Turn it off now and at login
   status     Say whether the proxy is running, and what it has seen
   serve      Run the proxy in this terminal until Ctrl-C (start runs this for you)
-  shell-init Print the claude function for zsh or bash; add to ~/.zshrc:
-             eval "$(amygdala shell-init zsh)"
+  shell-init Print the claude function for zsh or bash; add this line to ~/.zshrc:
+             ${setupLine('zsh')}
 
 Options:
   --help     Show this help
@@ -270,7 +270,7 @@ function runShellInit(options: readonly string[], deps: MainDeps): Outcome {
     return {
       exitCode: EXIT_USAGE,
       stdout: '',
-      stderr: `amygdala shell-init: name a shell, ${SHELLS.join(' or ')}: eval "$(amygdala shell-init zsh)"\n`,
+      stderr: `amygdala shell-init: name a shell, ${SHELLS.join(' or ')}; in ~/.zshrc: ${setupLine('zsh')}\n`,
     };
   }
   if (extra !== undefined) return unknownOption('shell-init', extra);
@@ -280,11 +280,13 @@ function runShellInit(options: readonly string[], deps: MainDeps): Outcome {
     const { node, entry } = deps.launch;
     return { exitCode: 0, stdout: shellFunction({ dir, port, node, entry, bedrock }), stderr: '' };
   } catch (error) {
-    // Read-only, so any failure is reported: it runs at every shell start, where a crash helps no one.
+    // It runs at every shell start, where a crash helps no one; and an eval of nothing would leave
+    // the plain claude, so a claude that refuses is printed instead.
+    const reason = (error as Error).message;
     return {
       exitCode: EXIT_FAILURE,
-      stdout: '',
-      stderr: `amygdala shell-init: ${(error as Error).message}\n`,
+      stdout: refusingFunction(reason),
+      stderr: `amygdala shell-init: ${reason}\n`,
     };
   }
 }

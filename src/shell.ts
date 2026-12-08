@@ -35,6 +35,23 @@ const SWITCHES = {
 /** `text` as one single-quoted shell word: a quote inside becomes '\''. */
 export const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
+/**
+ * The line for ~/.zshrc or ~/.bashrc. The refusing claude comes first, so it stays when amygdala
+ * can't run at all (not found, a crash); a working shell-init replaces it.
+ */
+export const setupLine = (shell: string) =>
+  `claude() { echo "amygdala didn't run when this shell started, so claude is off (command claude runs unprotected)" >&2; return 1; }; eval "$(amygdala shell-init ${shell})"`;
+
+/** What shell-init prints when it can't build the protected function: a claude that says why. */
+export function refusingFunction(reason: string): string {
+  const message = `amygdala shell-init failed, so claude is off (command claude runs unprotected): ${reason}`;
+  return `claude() {
+  printf '%s\\n' ${quoted(message)} >&2
+  return 1
+}
+`;
+}
+
 export interface ShellTarget {
   readonly dir: string;
   readonly port: number;
