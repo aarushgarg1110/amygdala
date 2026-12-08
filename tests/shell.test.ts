@@ -267,6 +267,26 @@ describe.each(['zsh', 'bash'])('Bedrock in the claude function in %s', (shell) =
   });
 });
 
+// #78: a broken setup leaves a claude that refuses, never the plain program. Rows are #78's.
+describe.each(['zsh', 'bash'])('a failed shell-init in %s', () => {
+  test.skip.each(['a missing data folder', 'a missing config', 'invalid TOML', 'a bad value'])(
+    'prints a claude that refuses with the reason, for %s, and still exits 1 (1)',
+    () => undefined,
+  );
+  test.skip('prints a reason with quotes, $(...) and backticks literally, running nothing (5)', () =>
+    undefined);
+});
+
+describe.each(['zsh', 'bash'])('the setup line in %s', () => {
+  test.skip.each([
+    'working: the protected function',
+    'failing on a broken config: the refusal with its reason',
+    'not on PATH: the fallback',
+    'crashing with no output: the fallback',
+    'given a usage error: the fallback',
+  ])('with amygdala %s (4)', () => undefined);
+});
+
 describe('amygdala shell-init', () => {
   test('should print a function with the data folder baked in', async () => {
     const folder = await dataFolder();
@@ -315,6 +335,8 @@ describe('amygdala shell-init', () => {
     expect(outcome.stdout).toContain(says);
     expect(outcome.stdout).not.toContain(not);
   });
+
+  test.skip('shows the setup line in --help and in the "name a shell" error (6)', () => undefined);
 
   test('should report a data folder without a config', async () => {
     const folder = await dataFolder();
