@@ -18,6 +18,8 @@ import { CONFIG_FILE, ConfigError } from '../src/config.ts';
 import { InitError } from '../src/init.ts';
 import { KeyError } from '../src/key.ts';
 import { KeychainError } from '../src/keychain.ts';
+import { DenylistError } from '../src/molecules/denylist.ts';
+import { SmilesError } from '../src/molecules/prepare.ts';
 import type { Run } from '../src/process.ts';
 import { main, refusalOf } from '../src/run.ts';
 import { queryStatus, serve, ServeError, type Running } from '../src/serve.ts';
@@ -395,6 +397,8 @@ describe('refusalOf', () => {
     ['KeyError', new KeyError('a')],
     ['ServeError', new ServeError('a')],
     ['AgentError', new AgentError('a')],
+    ['SmilesError', new SmilesError('a')],
+    ['DenylistError', new DenylistError('a')],
     ['a file-system refusal', Object.assign(new Error('a'), { code: 'EACCES' })],
   ])('should report a refusal: %s', (label, error) => {
     expect(refusalOf(error)).toBe(error.message);

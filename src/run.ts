@@ -10,6 +10,8 @@ import { dataDir, init, InitError, type InitDeps } from './init.ts';
 import type { Forward } from './intercept.ts';
 import { KeyError } from './key.ts';
 import { KeychainError, MacKeychain, tlsKeyStore } from './keychain.ts';
+import { DenylistError } from './molecules/denylist.ts';
+import { SmilesError } from './molecules/prepare.ts';
 import { runProcess } from './process.ts';
 import { refusingFunction, SHELLS, setupLine, shellFunction } from './shell.ts';
 import { queryStatus, serve, ServeError, type Running, type Status } from './serve.ts';
@@ -78,6 +80,8 @@ const REFUSALS = [
   ServeError,
   AgentError,
   AuditError,
+  SmilesError,
+  DenylistError,
 ];
 
 /**
@@ -205,6 +209,13 @@ export function formatStatus(status: Status): string {
   return [
     `running   pid ${String(status.pid)}, port ${String(status.port)}, since ${status.startedAt}, version ${status.version}`,
     `detectors ${status.detectors.join(', ')}`,
+    ...(status.structures === undefined
+      ? []
+      : [
+          status.structures.mode === 'all'
+            ? 'molecules all mode: every structure'
+            : `molecules denylist mode: ${String(status.structures.denylist)} listed`,
+        ]),
     `requests  ${String(requests.tokenized)} tokenized, ${String(requests.forwarded)} forwarded, ${String(requests.blocked)} blocked`,
     `hits      ${hits.length === 0 ? 'none' : hits.join(', ')}`,
     '',
