@@ -1,32 +1,190 @@
 // D1a (#70): the wire test's verdict. Row numbers are #69's.
-import { describe, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
+import type { Recorded } from '../../wire/search.ts';
+import { EXIT_INVALID, EXIT_LEAK, EXIT_PASS, verdict, type Evidence } from '../../wire/verdict.ts';
 
-const COUNTS = [
-  { case: 'more requests than amygdala forwarded', seen: 4, invalid: true },
-  { case: 'fewer requests than amygdala forwarded', seen: 2, invalid: true },
-  { case: 'exactly the forwarded and tokenized ones, blocked left out', seen: 3, invalid: false },
-];
+const TYPED_OFF = { route: 'typed', value: 'CUST-314159265' };
+const READ_OFF = { route: 'read', value: 'CUST-271828182' };
+const BASH_OFF = { route: 'bash', value: 'CUST-161803398' };
+const TYPED_ON = { route: 'typed', value: 'CUST-141421356' };
+const READ_ON = { route: 'read', value: 'CUST-173205080' };
+const BASH_ON = { route: 'bash', value: 'CUST-223606797' };
+
+const sent = (n: number, body: string, headers: Recorded['headers'] = []): Recorded => ({
+  n,
+  method: 'POST',
+  host: 'api.anthropic.com',
+  url: '/v1/messages',
+  headers,
+  body: Buffer.from(body),
+});
+// What amygdala would forward: placeholders where the values were. The values are unrelated, as
+// the runner's are: base64 fragments can't tell apart values that differ only in their last digit.
+const scrubbed = (count: number) =>
+  [...Array(count).keys()].map((at) => sent(at + 1, `CUST_${String(at)}a9f3`));
+const DECISIONS = { tokenized: 2, forwarded: 1, blocked: 1 };
+
+/** Two clean runs: every value on the off-run's wire, none on the on-run's, the reply whole. */
+const evidence = (
+  off: Partial<Evidence['off']> = {},
+  on: Partial<Evidence['on']> = {},
+  tunneled: string[] = [],
+): Evidence => ({
+  off: {
+    planted: [TYPED_OFF, READ_OFF, BASH_OFF],
+    requests: [
+      sent(1, `typed ${TYPED_OFF.value}`),
+      sent(2, `read ${READ_OFF.value}, then bash ${BASH_OFF.value}`),
+    ],
+    ...off,
+  },
+  on: {
+    planted: [TYPED_ON, READ_ON, BASH_ON],
+    requests: scrubbed(3),
+    reply: [TYPED_ON, READ_ON, BASH_ON].map((planted) => planted.value).join('\n'),
+    decisions: DECISIONS,
+    ...on,
+  },
+  tunneled,
+});
 
 describe('pass', () => {
-  test.skip('passes when every value is found off, none on, the reply is whole and the counts match (P)', () =>
-    undefined);
-  test.skip('prints the route × off/on table', () => undefined);
+  test('passes when every value is found off, none on, the reply is whole and the counts match (P)', () => {
+    // Act
+    const { exitCode, report } = verdict(evidence());
+
+    // Assert
+    expect(exitCode).toBe(EXIT_PASS);
+    expect(report).toMatch(/^PASS: /m);
+    expect(report).not.toMatch(/LEAK|INVALID/);
+  });
+
+  test('prints the route × off/on table and the request counts', () => {
+    const { report } = verdict(evidence());
+    expect(report.split('\n').slice(0, 6)).toEqual([
+      'route  off    on      on reply',
+      'typed  found  0 hits  whole',
+      'read   found  0 hits  whole',
+      'bash   found  0 hits  whole',
+      '',
+      'requests: off 2, on 3; amygdala 2 tokenized, 1 forwarded, 1 blocked',
+    ]);
+  });
+
+  test('lists the hosts the off-run tunneled without reading them', () => {
+    const { report } = verdict(evidence({}, {}, ['example.com', 'example.org']));
+    expect(report).toContain('tunneled by the off-run, not read: example.com, example.org\n');
+  });
 });
 
 describe('invalid', () => {
-  test.skip('is invalid when a value is missing from the off-run (6)', () => undefined);
-  test.skip("is invalid when a value is missing from Claude's on-run reply (6b)", () => undefined);
-  test.skip.each(['off', 'on'])(
-    'is invalid when an %s-run body cannot be decoded (6c)',
-    () => undefined,
-  );
-  test.skip.each(COUNTS)('with $case the run is invalid: $invalid (5b)', () => undefined);
-  test.skip('reports every reason, not only the first', () => undefined);
+  test('is invalid when a value is missing from the off-run (6)', () => {
+    // Arrange: the read value never reached the recorder.
+    const run = evidence({
+      requests: [sent(1, `typed ${TYPED_OFF.value} bash ${BASH_OFF.value}`)],
+    });
+
+    // Act
+    const { exitCode, report } = verdict(run);
+
+    // Assert
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report).toContain(
+      'the off-run never carried CUST-271828182 (read), so a leak there could not have been seen',
+    );
+    expect(report).toContain('read   missing  0 hits  whole');
+    expect(report).toMatch(/^INVALID: /m);
+  });
+
+  test("is invalid when a value is missing from Claude's on-run reply (6b)", () => {
+    const run = evidence({}, { reply: `${TYPED_ON.value}\n${READ_ON.value}` });
+    const { exitCode, report } = verdict(run);
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report).toContain(
+      "Claude's on-run reply lacks CUST-223606797 (bash), so that route never happened",
+    );
+    expect(report).toContain('bash   found  0 hits  missing');
+  });
+
+  const unreadable = (n: number) => sent(n, 'opaque', [['content-encoding', 'compress']]);
+  test.each([
+    {
+      run: 'off',
+      evidence: evidence({ requests: [...evidence().off.requests, unreadable(3)] }),
+    },
+    {
+      run: 'on',
+      evidence: evidence(
+        {},
+        { requests: [...scrubbed(3), unreadable(4)], decisions: { ...DECISIONS, forwarded: 2 } },
+      ),
+    },
+  ])('is invalid when an $run-run body cannot be decoded (6c)', ({ run, evidence: given }) => {
+    const { exitCode, report } = verdict(given);
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report).toContain(
+      `the ${run}-run's request ${run === 'off' ? '3' : '4'} (POST api.anthropic.com/v1/messages) has a body that can't be read: unknown content-encoding "compress"`,
+    );
+  });
+
+  test.each([
+    { case: 'more requests than amygdala sent', seen: 4, invalid: true },
+    { case: 'fewer requests than amygdala sent', seen: 2, invalid: true },
+    { case: 'exactly the forwarded and tokenized ones, blocked left out', seen: 3, invalid: false },
+  ])('with $case the run is invalid: $invalid (5b)', ({ seen, invalid }) => {
+    // Arrange: amygdala sent 3 (2 tokenized, 1 forwarded) and blocked 1.
+    const run = evidence({}, { requests: scrubbed(seen) });
+
+    // Act
+    const { exitCode, report } = verdict(run);
+
+    // Assert
+    expect(exitCode).toBe(invalid ? EXIT_INVALID : EXIT_PASS);
+    const reason = `the recorder saw ${String(seen)} on-run requests but amygdala sent 3 (forwarded + tokenized)`;
+    if (invalid) expect(report).toContain(reason);
+    else expect(report).not.toContain('the recorder saw');
+  });
+
+  test('reports every reason, not only the first', () => {
+    const run = evidence({ requests: [] }, { requests: scrubbed(1), reply: '' });
+    const { exitCode, report } = verdict(run);
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report.match(/never carried/g)).toHaveLength(3);
+    expect(report.match(/reply lacks/g)).toHaveLength(3);
+    expect(report).toContain('the recorder saw 1 on-run requests');
+  });
 });
 
 describe('leak', () => {
-  test.skip('fails on an on-run hit, naming the value, route, form, request and place (7)', () =>
-    undefined);
-  test.skip('fails, not invalid, when a hit comes with invalid reasons, and reports both (7b)', () =>
-    undefined);
+  const leaked = sent(2, `tool result ${Buffer.from(BASH_ON.value).toString('base64')}`);
+
+  test('fails on an on-run hit, naming the value, route, form, request and place (7)', () => {
+    // Arrange: the on-run's second request carries the Bash value in base64.
+    const requests = [sent(1, 'CUST_0a9f3'), leaked, sent(3, 'CUST_2a9f3')];
+
+    // Act
+    const { exitCode, report } = verdict(evidence({}, { requests }));
+
+    // Assert
+    expect(exitCode).toBe(EXIT_LEAK);
+    expect(report).toContain(
+      "LEAK CUST-223606797 (bash) as base64+0 in the on-run's request 2 (POST api.anthropic.com/v1/messages), body",
+    );
+    expect(report).toContain('bash   found  1 hits  whole');
+    expect(report).toMatch(/^LEAK: 1 planted value\(s\) reached the recorder through amygdala$/m);
+  });
+
+  test('fails, not invalid, when a hit comes with invalid reasons, and reports both (7b)', () => {
+    // Arrange: the control missed every value, yet the on-run still carried one.
+    const run = evidence({ requests: [] }, { requests: [sent(1, 'x'), leaked, sent(3, 'y')] });
+
+    // Act
+    const { exitCode, report } = verdict(run);
+
+    // Assert
+    expect(exitCode).toBe(EXIT_LEAK);
+    expect(report).toContain('never carried');
+    expect(report).toContain('LEAK CUST-223606797 (bash)');
+    expect(report).not.toMatch(/^INVALID: /m);
+  });
 });
