@@ -79,10 +79,12 @@ export function createMolecules(rdkit: RDKitModule): Molecules {
     if (mol === null) return undefined;
     try {
       const canonical = mol.get_smiles();
-      // Without a "." the molecule is its own only fragment, and get_frags (~40 µs) is skipped.
-      const fragments = smiles.includes('.')
-        ? fragmentsOf(mol, keyFrom)
-        : [fragmentOf(mol, keyFrom)];
+      // A SMILES without a "." is its own only fragment, and get_frags (~40 µs) is skipped; a
+      // molblock (it has line breaks) can hold several fragments without one (#105).
+      const fragments =
+        smiles.includes('.') || smiles.includes('\n')
+          ? fragmentsOf(mol, keyFrom)
+          : [fragmentOf(mol, keyFrom)];
       return { canonical, fragments };
     } finally {
       mol.delete();

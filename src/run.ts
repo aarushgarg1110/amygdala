@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { resolve } from 'node:path';
+import { basename, extname, resolve } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { AgentError, start, stop, type AgentDeps } from './agent.ts';
 import { AuditError } from './audit.ts';
 import { CertificateError } from './cert-store.ts';
@@ -11,7 +12,10 @@ import type { Forward } from './intercept.ts';
 import { KeyError } from './key.ts';
 import { KeychainError, MacKeychain, tlsKeyStore } from './keychain.ts';
 import { DenylistError } from './molecules/denylist.ts';
+import { addList, ImportError, listLists, removeNamed } from './molecules/import.ts';
 import { SmilesError } from './molecules/prepare.ts';
+import type { RDKitModule } from './molecules/rdkit.ts';
+import { FORMATS, formatOf, InputError, type Format } from './molecules/rows.ts';
 import { runProcess } from './process.ts';
 import { refusingFunction, SHELLS, setupLine, shellFunction } from './shell.ts';
 import { queryStatus, serve, ServeError, type Running, type Status } from './serve.ts';
@@ -44,6 +48,10 @@ export interface MainDeps extends Deps {
   readonly forward?: Forward;
   /** What start and stop drive launchd with, and what the agent runs. */
   readonly launch: Omit<AgentDeps, 'store' | 'tlsKeys'>;
+  /** All of standard input, for `denylist add -`. */
+  readonly readStdin: () => Promise<string>;
+  readonly loadRDKit?: () => Promise<RDKitModule>;
+  readonly now?: () => Date;
 }
 
 /** serve's lines go to stderr as they happen. */
@@ -68,6 +76,7 @@ const realMainDeps = (): MainDeps => ({
     node: process.execPath,
     entry: resolve(String(process.argv[1])),
   },
+  readStdin: text.bind(undefined, process.stdin),
 });
 
 const REFUSALS = [
@@ -82,6 +91,8 @@ const REFUSALS = [
   AuditError,
   SmilesError,
   DenylistError,
+  InputError,
+  ImportError,
 ];
 
 /**
@@ -107,6 +118,10 @@ Commands:
   serve      Run the proxy in this terminal until Ctrl-C (start runs this for you)
   shell-init Print the claude function for zsh or bash; add this line to ~/.zshrc:
              ${setupLine('zsh')}
+  denylist   The structures denylist mode protects, as keyed hashes only:
+             add <file | -> [--name N] [--format smi|csv|tsv|sdf] [--column C] [--skip-bad]
+             list
+             remove <name>
 
 Options:
   --help     Show this help
@@ -167,6 +182,7 @@ export async function main(
   if (command === 'start') return runStart(rest, deps);
   if (command === 'stop') return runStop(rest, deps);
   if (command === 'shell-init') return runShellInit(rest, deps);
+  if (command === 'denylist') return runDenylist(rest, deps);
   return run(args, deps);
 }
 
@@ -316,4 +332,98 @@ function runInit(options: readonly string[], deps: Deps): Outcome {
     if (reason === undefined) throw error;
     return { exitCode: EXIT_FAILURE, stdout: '', stderr: `amygdala init: ${reason}\n` };
   }
+}
+
+const usageError = (command: string, message: string): Outcome => ({
+  exitCode: EXIT_USAGE,
+  stdout: '',
+  stderr: `amygdala ${command}: ${message}. Run amygdala --help.\n`,
+});
+
+interface AddOptions {
+  readonly input: string;
+  readonly format: Format;
+  readonly name: string;
+  readonly column?: string;
+  readonly skipBad: boolean;
+}
+
+// A list named after its file: "ACAS export 2026.csv" becomes acas-export-2026.
+const nameFrom = (input: string) =>
+  input === '-'
+    ? 'stdin'
+    : basename(input, extname(input))
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+
+/** `denylist add`'s options, or the usage error they make. */
+function addOptions(options: readonly string[]): AddOptions | Outcome {
+  const values: Partial<Record<'--name' | '--format' | '--column', string>> = {};
+  let input: string | undefined;
+  let skipBad = false;
+  for (let i = 0; i < options.length; i++) {
+    const option = String(options[i]);
+    if (option === '--name' || option === '--format' || option === '--column') {
+      const value = options[i + 1];
+      if (value === undefined) return usageError('denylist add', `${option} needs a value`);
+      values[option] = value;
+      i++;
+    } else if (option === '--skip-bad') skipBad = true;
+    else if (option.startsWith('--') || input !== undefined) {
+      return unknownOption('denylist add', option);
+    } else input = option;
+  }
+  if (input === undefined) return usageError('denylist add', 'name a file, or - for stdin');
+  const format = values['--format'] ?? (input === '-' ? 'smi' : formatOf(input));
+  const known = FORMATS.find((name) => name === format);
+  if (known === undefined) {
+    return usageError('denylist add', `can't tell the format: add --format ${FORMATS.join('|')}`);
+  }
+  return {
+    input,
+    format: known,
+    name: values['--name'] ?? nameFrom(input),
+    ...(values['--column'] === undefined ? {} : { column: values['--column'] }),
+    skipBad,
+  };
+}
+
+/** `denylist add | list | remove`: the structures denylist mode protects (E2, decision 40). */
+async function runDenylist(args: readonly string[], deps: MainDeps): Promise<Outcome> {
+  const [verb, ...options] = args;
+  const dir = dataDir(deps.env);
+  try {
+    if (verb === 'add') {
+      const parsed = addOptions(options);
+      if ('exitCode' in parsed) return parsed;
+      const input =
+        parsed.input === '-' ? await deps.readStdin() : readFileSync(parsed.input, 'utf8');
+      const stdout = await addList(
+        dir,
+        { ...parsed, text: input },
+        {
+          store: deps.store,
+          ...(deps.loadRDKit === undefined ? {} : { loadRDKit: deps.loadRDKit }),
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+        },
+      );
+      return { exitCode: 0, stdout, stderr: '' };
+    }
+    if (verb === 'list' || verb === 'remove') {
+      const [name, extra] = options;
+      if (verb === 'list' && name !== undefined) return unknownOption('denylist list', name);
+      if (verb === 'remove' && name === undefined) {
+        return usageError('denylist remove', 'name the list to remove');
+      }
+      if (extra !== undefined) return unknownOption(`denylist ${verb}`, extra);
+      const stdout = name === undefined ? listLists(dir) : removeNamed(dir, name);
+      return { exitCode: 0, stdout, stderr: '' };
+    }
+  } catch (error) {
+    const reason = refusalOf(error);
+    if (reason === undefined) throw error;
+    return { exitCode: EXIT_FAILURE, stdout: '', stderr: `amygdala denylist: ${reason}\n` };
+  }
+  return usageError('denylist', 'add, list or remove');
 }
