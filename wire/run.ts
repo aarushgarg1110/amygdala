@@ -5,7 +5,15 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, createPrivateKey, randomBytes, randomInt } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -171,20 +179,32 @@ function workFolder(dir: string, plan: Plan): { work: string; prompt: string; mc
   return { work, prompt, mcpConfig };
 }
 
-const TOOLS = [
-  'Read',
-  'Grep',
-  'Glob',
-  'Write',
-  'Agent',
-  'Task',
-  'Bash(bash compute.sh)',
-  'Bash(bash slow.sh)',
-  'Bash(bash slow.sh:*)',
-  'BashOutput',
-  'TaskOutput',
-  'mcp__wire__lookup',
-];
+/**
+ * The tools Claude may use without asking. Claude sometimes runs a script by its full path, in
+ * either spelling of macOS's temporary folder: on 12-07 `bash /private/var/.../compute.sh` was
+ * refused under a rule for `bash compute.sh` alone, so every spelling is allowed.
+ */
+function toolsFor(work: string): string[] {
+  const folders = ['', './', `${work}/`, `${realpathSync(work)}/`];
+  const scripts = ['compute.sh', 'slow.sh'].flatMap((script) =>
+    folders.flatMap((folder) => [
+      `Bash(bash ${folder}${script})`,
+      `Bash(bash ${folder}${script}:*)`,
+    ]),
+  );
+  return [
+    'Read',
+    'Grep',
+    'Glob',
+    'Write',
+    'Agent',
+    'Task',
+    'BashOutput',
+    'TaskOutput',
+    'mcp__wire__lookup',
+    ...scripts,
+  ];
+}
 
 /** `claude -p` through the shell function `fn`, in `work`; the prompt is an argument, never env. */
 async function claude(fn: string, mode: Mode, folder: ReturnType<typeof workFolder>) {
@@ -208,7 +228,7 @@ async function claude(fn: string, mode: Mode, folder: ReturnType<typeof workFold
       '--model',
       MODEL,
       '--allowedTools',
-      ...TOOLS,
+      ...toolsFor(folder.work),
       '--mcp-config',
       folder.mcpConfig,
       '--no-session-persistence',
