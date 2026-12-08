@@ -99,3 +99,12 @@ describe('denylist store', () => {
     expect(denylistDigest(other, 'BSYNRYMUTXBXSQ')).not.toBe(digest);
   });
 });
+
+// E2a (#105): lists with a header and a key check. Rows are #105's.
+describe('denylist lists', () => {
+  test.skip("reads every list in the detector's folder, with its header (8)", () => undefined);
+  test.skip.each(['a list made with another key', 'a bad header', 'a damaged digest'])(
+    'refuses %s, naming the file, never a value (9)',
+    () => undefined,
+  );
+});
