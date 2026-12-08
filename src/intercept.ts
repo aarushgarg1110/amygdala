@@ -107,6 +107,12 @@ export function forwarder(options: ForwardOptions = {}): Forward {
       agent,
     });
     upstream.on('response', (reply: UpstreamReply) => {
+      // The client hung up before its reply came (Claude Code gave up, or exited). Nobody will read
+      // it, and piping into a closed stream throws, which would take the whole proxy down.
+      if (response.destroyed) {
+        reply.destroy();
+        return;
+      }
       relay(reply, response);
     });
     upstream.on('error', () => {
