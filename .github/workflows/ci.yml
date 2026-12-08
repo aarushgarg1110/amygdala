@@ -22,6 +22,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # RDKit is an add-on with its own lockfile (decision 38); the smiles tests need it.
+      - run: npm run add-molecules
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format

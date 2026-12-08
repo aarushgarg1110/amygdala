@@ -1,0 +1,9 @@
+{
+  "name": "amygdala-molecules",
+  "version": "0.0.0",
+  "private": true,
+  "description": "RDKit for amygdala's smiles detector, installed only by `npm run add-molecules` (decision 38).",
+  "dependencies": {
+    "@rdkit/rdkit": "2026.9.3"
+  }
+}
