@@ -7,7 +7,7 @@ export default defineConfig({
     setupFiles: ['tests/setup.ts'],
     coverage: {
       provider: 'v8',
-      include: ['src/**/*.ts'],
+      include: ['src/**/*.ts', 'wire/**/*.ts'],
       // The process entry point only wires run() to stdout, stderr and the exit code; CI runs the
       // built command directly to cover it, because v8 coverage can't follow a spawned process.
       exclude: ['src/cli.ts'],
