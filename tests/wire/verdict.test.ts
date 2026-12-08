@@ -279,6 +279,35 @@ describe('control by place', () => {
     );
   });
 
+  test('is invalid when a run was meant for one mode but ran in another', () => {
+    // Arrange: both runs fell back to thread mode, though the runner asked for full history.
+    const requests = [model(1, [user('go')], true), model(2, [result(GREP_OFF.value)], true)];
+    const evidence = {
+      off: { planted: [GREP_OFF, HISTORY_OFF], requests },
+      on: {
+        planted: [GREP_ON, HISTORY_ON],
+        requests: [1, 2, 3].map((n) => model(n, [user('x')], true)),
+        reply: `${GREP_ON.value}\n${HISTORY_ON.value}`,
+        decisions: DECISIONS,
+      },
+      tunneled: [],
+    };
+
+    // Act
+    const meant = verdict({ ...evidence, mode: 'full-history' });
+    const unsaid = verdict(evidence);
+
+    // Assert
+    expect(meant.exitCode).toBe(EXIT_INVALID);
+    expect(meant.report).toContain(
+      'the off-run was meant for full-history mode but ran in thread mode',
+    );
+    expect(meant.report).toContain(
+      'the on-run was meant for full-history mode but ran in thread mode',
+    );
+    expect(unsaid.exitCode).toBe(EXIT_PASS);
+  });
+
   test('still counts an on-run hit as a leak wherever it sits', () => {
     const report = verdict({
       off: { planted: [GREP_OFF], requests: fullHistory },

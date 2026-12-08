@@ -1,5 +1,5 @@
 // The wire test's verdict (#69): a leak, a run that proves nothing, or a pass.
-import { modeOf, search, type Planted, type Recorded } from './search.ts';
+import { modeOf, search, type Mode, type Planted, type Recorded } from './search.ts';
 
 export const EXIT_PASS = 0;
 export const EXIT_LEAK = 1;
@@ -23,6 +23,8 @@ export interface Evidence {
   };
   /** Hosts the off-run's recorder tunneled without reading them. */
   readonly tunneled: readonly string[];
+  /** The mode both runs were meant to use: a run in another proves nothing about this one. */
+  readonly mode?: Mode;
 }
 
 export interface Verdict {
@@ -64,6 +66,14 @@ export function verdict(evidence: Evidence): Verdict {
   const reasons: string[] = [];
   const offMode = modeOf(off.requests);
   const onMode = modeOf(on.requests);
+  for (const [run, actual] of [
+    ['off', offMode],
+    ['on', onMode],
+  ] as const) {
+    if (evidence.mode !== undefined && actual !== evidence.mode) {
+      reasons.push(`the ${run}-run was meant for ${evidence.mode} mode but ran in ${actual} mode`);
+    }
+  }
   if (offMode !== onMode) {
     reasons.push(
       `the off-run ran in ${offMode} mode but the on-run in ${onMode} mode, so the control doesn't cover the same routes`,
