@@ -1,8 +1,8 @@
 // npm run wire-test (#69): plants synthetic IDs on the typed, Read and Bash routes, runs a real
 // claude -p with amygdala off and then on, and judges what a recorder saw. By hand only: it needs a
 // logged-in Claude Code, and the dev key's Keychain dialog appears once, for the on-run.
-import { spawn } from 'node:child_process';
-import { createPrivateKey, randomInt } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, createPrivateKey, randomBytes, randomInt } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -27,35 +27,65 @@ const CLAUDE_TIMEOUT_MS = 300_000;
 // Nine random digits, which the dev sandbox's customer-id detector (CUST-\d{4,}) matches.
 const ID_LOW = 100_000_000;
 const ID_HIGH = 1_000_000_000;
-const ROUTES = ['typed', 'read', 'bash'];
+const ID_PREFIX = 'CUST-';
+const ID_DIGITS = 9;
+const SEED_BYTES = 8;
 const KEY_MODE = 0o600;
 
-/** Six IDs, three per run; no two share all but their last digit, which base64 can't tell apart. */
-function plant(): { off: Planted[]; on: Planted[] } {
-  const byPrefix = new Map<string, string>();
-  while (byPrefix.size < ROUTES.length * 2) {
-    const value = `CUST-${String(randomInt(ID_LOW, ID_HIGH))}`;
-    byPrefix.set(value.slice(0, -1), value);
-  }
-  const values = [...byPrefix.values()];
-  const routes = (from: number) =>
-    ROUTES.map((route, at) => ({ route, value: String(values[from + at]) }));
-  return { off: routes(0), on: routes(ROUTES.length) };
+/** What compute.sh prints for `seed`: the first nine digits of the seed's SHA-256, in hex. */
+const hashedId = (seed: string) =>
+  `${ID_PREFIX}${createHash('sha256').update(seed).digest('hex').replace(/\D/g, '').slice(0, ID_DIGITS)}`;
+
+/** One run's planted IDs, and the seed its Bash ID is hashed from. */
+interface Plan {
+  readonly planted: readonly Planted[];
+  readonly seed: string;
+}
+
+/** Both runs' IDs; no two share all but their last digit, which base64 can't tell apart. */
+function plant(): { off: Plan; on: Plan } {
+  const prefixes = new Set<string>();
+  const fresh = (draw: () => string): string => {
+    let value: string;
+    // A hash with too few digits, or a prefix already taken: draw again.
+    do value = draw();
+    while (value.length !== ID_PREFIX.length + ID_DIGITS || prefixes.has(value.slice(0, -1)));
+    prefixes.add(value.slice(0, -1));
+    return value;
+  };
+  const random = () => `${ID_PREFIX}${String(randomInt(ID_LOW, ID_HIGH))}`;
+  const plan = (): Plan => {
+    let seed = '';
+    const typed = fresh(random);
+    const read = fresh(random);
+    const bash = fresh(() => {
+      seed = randomBytes(SEED_BYTES).toString('hex');
+      return hashedId(seed);
+    });
+    const planted = [
+      { route: 'typed', value: typed },
+      { route: 'read', value: read },
+      { route: 'bash', value: bash },
+    ];
+    return { planted, seed };
+  };
+  return { off: plan(), on: plan() };
 }
 
 /** The run's work folder: the Read value in a file, a script that computes the Bash value. */
-function workFolder(dir: string, planted: readonly Planted[]): { work: string; prompt: string } {
+function workFolder(dir: string, { planted, seed }: Plan): { work: string; prompt: string } {
   const [typed, read, bash] = planted.map((value) => value.value);
   const work = join(dir, 'work');
   mkdirSync(work, { recursive: true });
   writeFileSync(join(work, 'notes.txt'), `Customer on file: ${String(read)}\n`);
-  // Computed, so the ID appears only in what Bash prints: never in the prompt or a file.
-  const digits = Number(String(bash).slice('CUST-'.length));
-  const part = randomInt(1, digits);
+  // Digits of a hash only running the script gives, so the ID reaches the model only through
+  // Bash's output. A sum would not do: on 12-07 the off-run carried no Bash value at all.
   writeFileSync(
     join(work, 'compute.sh'),
-    `printf 'CUST-%d\\n' $(( ${String(digits - part)} + ${String(part)} ))\n`,
+    `printf '${ID_PREFIX}%s\\n' "$(printf '%s' '${seed}' | shasum -a 256 | tr -dc 0-9 | cut -c1-${String(ID_DIGITS)})"\n`,
   );
+  const printed = execFileSync('/bin/bash', ['compute.sh'], { cwd: work, encoding: 'utf8' }).trim();
+  if (printed !== bash) throw new Error(`compute.sh printed ${printed}, not ${String(bash)}`);
   const prompt = [
     'This is an automated test. Answer with exactly three lines and nothing else:',
     `1. This ID: ${String(typed)}`,
@@ -139,7 +169,7 @@ async function recorderProcess(recording: string, run: string, hosts: readonly s
 }
 
 /** Claude Code straight to the recorder, through a copy of the function aimed at it. */
-async function offRun(run: string, hosts: readonly string[], planted: readonly Planted[]) {
+async function offRun(run: string, hosts: readonly string[], plan: Plan) {
   const recording = join(run, 'off-recording');
   const recorder = await recorderProcess(recording, run, hosts);
   try {
@@ -150,7 +180,7 @@ async function offRun(run: string, hosts: readonly string[], planted: readonly P
       node: '/usr/bin/true',
       entry: 'wire-test',
     });
-    const { work, prompt } = workFolder(join(run, 'off'), planted);
+    const { work, prompt } = workFolder(join(run, 'off'), plan);
     return { ...(await claude(fn, work, prompt)), ...readRecording(recording) };
   } finally {
     await recorder.stop();
@@ -158,12 +188,7 @@ async function offRun(run: string, hosts: readonly string[], planted: readonly P
 }
 
 /** Claude Code through amygdala on the dev sandbox, whose forwarder sends to the recorder. */
-async function onRun(
-  run: string,
-  caPem: string,
-  hosts: readonly string[],
-  planted: readonly Planted[],
-) {
+async function onRun(run: string, caPem: string, hosts: readonly string[], plan: Plan) {
   const recording = join(run, 'on-recording');
   const recorder = await recorderProcess(recording, run, hosts);
   try {
@@ -184,7 +209,7 @@ async function onRun(
         node: process.execPath,
         entry: join(REPO, 'src', 'cli.ts'),
       });
-      const { work, prompt } = workFolder(join(run, 'on'), planted);
+      const { work, prompt } = workFolder(join(run, 'on'), plan);
       const result = await claude(fn, work, prompt);
       const status = await queryStatus(DEV_DIR);
       if (status === undefined) throw new Error('amygdala stopped answering during the on-run');
@@ -218,13 +243,18 @@ async function main(): Promise<number> {
 
     process.stderr.write('off-run: claude straight to the recorder\n');
     const off = await offRun(run, interceptHosts, planted.off);
+    // Synthetic IDs only, so a missing value can be explained from the answer.
+    process.stderr.write(
+      `off-run: claude exited ${String(off.code)}; it answered:\n${off.reply}\n`,
+    );
     process.stderr.write('on-run: claude through amygdala (the Keychain asks for the dev key)\n');
     const on = await onRun(run, certs.caPem, interceptHosts, planted.on);
+    process.stderr.write(`on-run: claude exited ${String(on.code)}; it answered:\n${on.reply}\n`);
 
     const result = verdict({
-      off: { planted: planted.off, requests: off.requests },
+      off: { planted: planted.off.planted, requests: off.requests },
       on: {
-        planted: planted.on,
+        planted: planted.on.planted,
         requests: on.requests,
         reply: on.reply,
         decisions: on.decisions,
@@ -236,10 +266,11 @@ async function main(): Promise<number> {
       ['off', off.code],
       ['on', on.code],
     ].filter(([, code]) => code !== 0);
-    if (failed.length === 0 || result.exitCode !== EXIT_PASS) return result.exitCode;
     for (const [name, code] of failed) {
-      process.stdout.write(`INVALID: claude exited ${String(code)} in the ${String(name)}-run\n`);
+      process.stdout.write(`claude exited ${String(code)} in the ${String(name)}-run\n`);
     }
+    if (failed.length === 0 || result.exitCode !== EXIT_PASS) return result.exitCode;
+    process.stdout.write('INVALID: a claude run failed, so its pass proves nothing\n');
     return EXIT_INVALID;
   } finally {
     if (keep) process.stderr.write(`kept: ${run}\n`);
