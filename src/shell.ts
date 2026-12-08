@@ -1,12 +1,16 @@
 import { join } from 'node:path';
 import { CA_FILE } from './cert-store.ts';
+import { CONFIG_FILE, type BedrockChoice } from './config.ts';
 import { LISTEN_HOST } from './proxy.ts';
 
 /** The shells `shell-init` writes the function for; both accept the same POSIX function. */
 export const SHELLS: readonly string[] = ['zsh', 'bash'];
 
-// Each would send Claude Code somewhere amygdala does not decrypt: a protected claude refuses them.
+// Each would send Claude Code somewhere amygdala does not decrypt; the protected path unsets them.
 const ROUTES_AROUND = ['ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'];
+// Refused whatever the config says: amygdala can't tell where they lead.
+const REFUSED_ROUTES = ['ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_VERTEX'];
+const BEDROCK = 'CLAUDE_CODE_USE_BEDROCK';
 // Hosts listed here would skip the proxy; the function's claude never sees them.
 const BYPASSES = ['NO_PROXY', 'no_proxy'];
 
@@ -37,10 +41,46 @@ export interface ShellTarget {
   /** The node and entry point `status` runs with: the ones that ran `shell-init`. */
   readonly node: string;
   readonly entry: string;
+  /** What to do when Bedrock is on: `[claude] bedrock` in the config. */
+  readonly bedrock: BedrockChoice;
 }
 
-/** The `claude` function for zsh and bash: protected, or refused; never an unprotected fallback. */
-export function shellFunction({ dir, port, node, entry }: ShellTarget): string {
+/**
+ * The Bedrock case: Claude Code reads 1 and true in any case as on (measured 12-07, #76), so only
+ * those step aside or refuse; a value Claude Code might read as off would run it unprotected.
+ */
+function bedrockCase(choice: BedrockChoice, config: string): string {
+  const onBedrock =
+    choice === 'refuse'
+      ? [
+          `printf '%s\\n' ${quoted(`${BEDROCK} is on, and this config refuses Bedrock (bedrock = "refuse" under [claude] in ${config}). For this session only: command claude`)} >&2`,
+          'return 1',
+        ]
+      : [
+          `printf '%s\\n' ${quoted(`amygdala: Bedrock is on, so this session runs on Bedrock without amygdala (to refuse instead: bedrock = "refuse" under [claude] in ${config})`)} >&2`,
+          'command claude "$@"',
+          'return',
+        ];
+  const unclear = `printf '%s\\n' "${BEDROCK}=$(printenv ${BEDROCK}) is unclear: set 1 for Bedrock or 0 for amygdala" >&2`;
+  return [
+    `  case "$(printenv ${BEDROCK})" in`,
+    "    '' | 0 | [Ff][Aa][Ll][Ss][Ee]) ;;",
+    '    1 | [Tt][Rr][Uu][Ee])',
+    ...onBedrock.map((line) => `      ${line}`),
+    '      ;;',
+    '    *)',
+    `      ${unclear}`,
+    '      return 1',
+    '      ;;',
+    '  esac',
+  ].join('\n');
+}
+
+/**
+ * The `claude` function for zsh and bash: protected, refused, or on Bedrock without amygdala as
+ * the config chooses; never an unprotected fallback to Anthropic.
+ */
+export function shellFunction({ dir, port, node, entry, bedrock }: ShellTarget): string {
   const proxy = `http://${LISTEN_HOST}:${String(port)}`;
   const unset = [...BYPASSES, ...ROUTES_AROUND].map((name) => `-u ${name}`).join(' ');
   const set = [
@@ -52,12 +92,8 @@ export function shellFunction({ dir, port, node, entry }: ShellTarget): string {
   const notRunning =
     'amygdala is not running, so claude would not be protected: amygdala start (command claude runs unprotected)';
   return `claude() {
-  if ! AMYGDALA_DIR=${quoted(dir)} ${quoted(node)} ${quoted(entry)} status >/dev/null 2>&1; then
-    printf '%s\\n' ${quoted(notRunning)} >&2
-    return 1
-  fi
   local name
-  for name in ${ROUTES_AROUND.join(' ')}; do
+  for name in ${REFUSED_ROUTES.join(' ')}; do
     case "$(printenv "$name")" in
       '' | 0 | false | FALSE | False) ;;
       *)
@@ -66,6 +102,11 @@ export function shellFunction({ dir, port, node, entry }: ShellTarget): string {
         ;;
     esac
   done
+${bedrockCase(bedrock, join(dir, CONFIG_FILE))}
+  if ! AMYGDALA_DIR=${quoted(dir)} ${quoted(node)} ${quoted(entry)} status >/dev/null 2>&1; then
+    printf '%s\\n' ${quoted(notRunning)} >&2
+    return 1
+  fi
   env ${unset} ${set} claude --settings ${quoted(JSON.stringify(CLAUDE_SETTINGS))} "$@"
 }
 `;

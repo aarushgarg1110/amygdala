@@ -31,6 +31,8 @@ const ID_PREFIX = 'CUST-';
 const ID_DIGITS = 9;
 const SEED_BYTES = 8;
 const KEY_MODE = 0o600;
+// A run on Bedrock sends nothing to the recorder and proves nothing, so both runs refuse it.
+const NEVER_BEDROCK = 'refuse';
 
 /** What compute.sh prints for `seed`: the first nine digits of the seed's SHA-256, in hex. */
 const hashedId = (seed: string) =>
@@ -179,6 +181,7 @@ async function offRun(run: string, hosts: readonly string[], plan: Plan) {
       port: recorder.proxyPort,
       node: '/usr/bin/true',
       entry: 'wire-test',
+      bedrock: NEVER_BEDROCK,
     });
     const { work, prompt } = workFolder(join(run, 'off'), plan);
     return { ...(await claude(fn, work, prompt)), ...readRecording(recording) };
@@ -208,6 +211,7 @@ async function onRun(run: string, caPem: string, hosts: readonly string[], plan:
         port: running.port,
         node: process.execPath,
         entry: join(REPO, 'src', 'cli.ts'),
+        bedrock: NEVER_BEDROCK,
       });
       const { work, prompt } = workFolder(join(run, 'on'), plan);
       const result = await claude(fn, work, prompt);

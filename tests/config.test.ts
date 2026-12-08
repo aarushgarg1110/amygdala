@@ -280,13 +280,31 @@ describe('parseConfig: proxy port', () => {
 
 // #76. Rows are #76's.
 describe('parseConfig: what claude does with Bedrock', () => {
-  test.skip('defaults to without-amygdala, as the default file says (9)', () => undefined);
-  test.skip.each(['without-amygdala', 'refuse'])('accepts bedrock = "%s"', () => undefined);
-  test.skip.each(['"yes"', '1', 'true'])(
+  test('defaults to without-amygdala, as the default file says (9)', () => {
+    expect(parseConfig(DETECTOR, FILE).bedrock).toBe('without-amygdala');
+    expect(parseConfig(UNCOMMENTED, FILE).bedrock).toBe('without-amygdala');
+    expect(DEFAULT_CONFIG).toContain('[claude]\n');
+    expect(DEFAULT_CONFIG).toContain('#   "refuse"            stop and say why');
+  });
+
+  test.each(['without-amygdala', 'refuse'])('accepts bedrock = "%s"', (choice) => {
+    expect(parseConfig(`${DETECTOR}[claude]\nbedrock = "${choice}"\n`, FILE).bedrock).toBe(choice);
+  });
+
+  test.each(['"yes"', '"Refuse"', '1', 'true'])(
     'refuses bedrock = %s, naming the key and both choices (8)',
-    () => undefined,
+    (value) => {
+      expect(refusal(`${DETECTOR}[claude]\nbedrock = ${value}\n`)).toBe(
+        `${FILE}: claude.bedrock: must be "without-amygdala" or "refuse"`,
+      );
+    },
   );
-  test.skip('refuses an unknown key under [claude] (8)', () => undefined);
+
+  test('refuses an unknown key under [claude] (8)', () => {
+    expect(refusal(`${DETECTOR}[claude]\nvertex = "refuse"\n`)).toBe(
+      `${FILE}: claude.vertex: unknown key`,
+    );
+  });
 });
 
 describe('loadConfig', () => {

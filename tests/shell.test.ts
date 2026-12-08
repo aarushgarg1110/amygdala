@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { CA_FILE } from '../src/cert-store.ts';
-import { CONFIG_FILE } from '../src/config.ts';
+import { CONFIG_FILE, DEFAULT_BEDROCK, type BedrockChoice } from '../src/config.ts';
 import { main } from '../src/run.ts';
 import { CLAUDE_SETTINGS, shellFunction } from '../src/shell.ts';
-import { CLEANUP, cleanup, dataFolder, mainDeps } from './harness.ts';
+import { CLEANUP, cleanup, CONFIG, dataFolder, mainDeps } from './harness.ts';
 
 afterEach(cleanup);
 
@@ -31,7 +31,7 @@ const WATCHED = [
 ];
 
 /** A folder for the function: a fake claude on PATH, and a fake status whose exit code a file sets. */
-function workspace(folderName = 'data') {
+function workspace(folderName = 'data', bedrock: BedrockChoice = DEFAULT_BEDROCK) {
   const root = mkdtempSync(join(tmpdir(), 'amyg-shell-'));
   CLEANUP.push(() => {
     rmSync(root, { recursive: true, force: true });
@@ -46,6 +46,7 @@ function workspace(folderName = 'data') {
     `#!/usr/bin/env node
 const env = Object.fromEntries(${JSON.stringify(WATCHED)}.map((name) => [name, process.env[name] ?? null]));
 console.log(JSON.stringify({ args: process.argv.slice(2), env }));
+process.exitCode = Number(process.env.FAKE_EXIT ?? 0);
 `,
   );
   chmodSync(claude, 0o755);
@@ -58,7 +59,7 @@ try { code = Number(readFileSync(process.env.AMYGDALA_DIR + '/status-code', 'utf
 process.exit(process.argv[2] === 'status' ? code : 9);
 `,
   );
-  const fn = shellFunction({ dir, port: 47_070, node: process.execPath, entry: status });
+  const fn = shellFunction({ dir, port: 47_070, node: process.execPath, entry: status, bedrock });
   const run = (
     shell: string,
     script: string,
@@ -129,7 +130,6 @@ describe.each(['zsh', 'bash'])('the claude shell function in %s', (shell) => {
     ['no_proxy', '*', true],
     ['CLAUDE_CODE_USE_BEDROCK', '0', true],
     ['CLAUDE_CODE_USE_BEDROCK', 'false', true],
-    ['CLAUDE_CODE_USE_BEDROCK', '1', false],
     ['CLAUDE_CODE_USE_VERTEX', 'true', false],
     ['ANTHROPIC_BASE_URL', 'https://example.test', false],
   ])('should strip NO_PROXY and refuse a route around amygdala: %s=%s', (name, value, runs) => {
@@ -165,25 +165,106 @@ describe.each(['zsh', 'bash'])('the claude shell function in %s', (shell) => {
 });
 
 // #76: Bedrock steps aside by default, or refuses when the config says so. Rows are #76's.
-describe.each(['zsh', 'bash'])('Bedrock in the claude function in %s', () => {
-  test.skip.each(['1', 'true', 'TRUE'])(
+const CHOICES: BedrockChoice[] = ['without-amygdala', 'refuse'];
+const both = <T>(values: readonly T[]) =>
+  values.flatMap((value) => CHOICES.map((choice) => ({ value, choice })));
+const note = (dir: string) =>
+  `amygdala: Bedrock is on, so this session runs on Bedrock without amygdala (to refuse instead: bedrock = "refuse" under [claude] in ${join(dir, CONFIG_FILE)})\n`;
+const refusal = (dir: string) =>
+  `CLAUDE_CODE_USE_BEDROCK is on, and this config refuses Bedrock (bedrock = "refuse" under [claude] in ${join(dir, CONFIG_FILE)}). For this session only: command claude\n`;
+// The caller's own proxy, which stepping aside must leave as it is.
+const CALLER = { HTTPS_PROXY: 'http://corp.example:3128', NO_PROXY: 'corp.example' };
+
+describe.each(['zsh', 'bash'])('Bedrock in the claude function in %s', (shell) => {
+  test.each(['1', 'true', 'TRUE'])(
     'steps aside with a note when Bedrock is %s, running claude as command claude would (1, 2)',
-    () => undefined,
+    (value) => {
+      // Arrange
+      const { dir, run } = workspace();
+
+      // Act
+      const { status, stderr, seen } = run(shell, 'claude "$@"', ['a', 'b c', ''], {
+        ...CALLER,
+        CLAUDE_CODE_USE_BEDROCK: value,
+        FAKE_EXIT: '7',
+      });
+
+      // Assert: claude's own exit code, arguments and environment, and the note.
+      expect([status, stderr]).toEqual([7, note(dir)]);
+      expect(seen?.args).toEqual(['a', 'b c', '']);
+      expect(seen?.env).toMatchObject({
+        ...CALLER,
+        CLAUDE_CODE_USE_BEDROCK: value,
+        https_proxy: null,
+        NODE_EXTRA_CA_CERTS: null,
+        ENABLE_CLAUDEAI_MCP_SERVERS: null,
+        DISABLE_ERROR_REPORTING: null,
+      });
+    },
   );
-  test.skip('refuses when the config says refuse, never running claude (3)', () => undefined);
-  test.skip('steps aside even with amygdala stopped (4)', () => undefined);
-  test.skip.each(['', '0', 'false', 'FALSE'])(
-    'takes the protected path when Bedrock is "%s", under either setting (5)',
-    () => undefined,
+
+  test('refuses when the config says refuse, never running claude (3)', () => {
+    const { dir, run } = workspace('data', 'refuse');
+    const { status, stderr, seen } = run(shell, 'claude x', [], { CLAUDE_CODE_USE_BEDROCK: '1' });
+    expect([status, stderr, seen]).toEqual([1, refusal(dir), undefined]);
+  });
+
+  test('steps aside even with amygdala stopped (4)', () => {
+    const { dir, run, notRunning } = workspace();
+    notRunning();
+    const { status, stderr, seen } = run(shell, 'claude x', [], { CLAUDE_CODE_USE_BEDROCK: '1' });
+    expect([status, stderr, seen?.args]).toEqual([0, note(dir), ['x']]);
+  });
+
+  test.each(both(['', '0', 'false', 'FALSE']))(
+    'takes the protected path when Bedrock is "$value", under $choice (5)',
+    ({ value, choice }) => {
+      const { run } = workspace('data', choice);
+      const { status, stderr, seen } = run(shell, 'claude x', [], {
+        ...CALLER,
+        CLAUDE_CODE_USE_BEDROCK: value,
+      });
+      expect([status, stderr, seen?.args]).toEqual([0, '', ['--settings', SETTINGS, 'x']]);
+      expect(seen?.env).toMatchObject({
+        HTTPS_PROXY: 'http://127.0.0.1:47070',
+        NO_PROXY: null,
+        CLAUDE_CODE_USE_BEDROCK: null,
+      });
+    },
   );
-  test.skip.each(['yes', 'on', '2'])(
-    'refuses Bedrock "%s" as unclear, under either setting (6)',
-    () => undefined,
+
+  test.each(both(['yes', 'on', '2']))(
+    'refuses Bedrock "$value" as unclear, under $choice (6)',
+    ({ value, choice }) => {
+      const { run } = workspace('data', choice);
+      const { status, stderr, seen } = run(shell, 'claude x', [], {
+        CLAUDE_CODE_USE_BEDROCK: value,
+      });
+      expect([status, stderr, seen]).toEqual([
+        1,
+        `CLAUDE_CODE_USE_BEDROCK=${value} is unclear: set 1 for Bedrock or 0 for amygdala\n`,
+        undefined,
+      ]);
+    },
   );
-  test.skip.each(['CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_BASE_URL'])(
-    'refuses %s, alone or with Bedrock on, under either setting (7)',
-    () => undefined,
-  );
+
+  test.each(
+    both(['CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_BASE_URL']).flatMap((row) => [
+      { ...row, bedrock: '' },
+      { ...row, bedrock: '1' },
+    ]),
+  )('refuses $value, with Bedrock "$bedrock", under $choice (7)', ({ value, choice, bedrock }) => {
+    const { run } = workspace('data', choice);
+    const { status, stderr, seen } = run(shell, 'claude x', [], {
+      [value]: 'https://example.test',
+      CLAUDE_CODE_USE_BEDROCK: bedrock,
+    });
+    expect([status, stderr, seen]).toEqual([
+      1,
+      `${value} is on, which would send claude around amygdala: use command claude for that session\n`,
+      undefined,
+    ]);
+  });
 });
 
 describe('amygdala shell-init', () => {
@@ -219,7 +300,21 @@ describe('amygdala shell-init', () => {
     },
   );
 
-  test.skip('bakes in a config set to refuse Bedrock (9)', () => undefined);
+  test.each([
+    { setting: '', says: 'runs on Bedrock without amygdala', not: 'this config refuses Bedrock' },
+    {
+      setting: '[claude]\nbedrock = "refuse"\n',
+      says: 'this config refuses Bedrock',
+      not: 'command claude "$@"',
+    },
+  ])('bakes in the Bedrock setting: "$says" (9)', async ({ setting, says, not }) => {
+    const folder = await dataFolder();
+    writeFileSync(join(folder.dir, CONFIG_FILE), `${CONFIG(folder.port)}${setting}`);
+    const outcome = await main(['shell-init', 'zsh'], mainDeps(folder));
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.stdout).toContain(says);
+    expect(outcome.stdout).not.toContain(not);
+  });
 
   test('should report a data folder without a config', async () => {
     const folder = await dataFolder();
