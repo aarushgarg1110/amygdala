@@ -1,7 +1,15 @@
 // D1a (#70): the wire test's verdict. Row numbers are #69's.
 import { describe, expect, test } from 'vitest';
 import type { Recorded } from '../../wire/search.ts';
-import { EXIT_INVALID, EXIT_LEAK, EXIT_PASS, verdict, type Evidence } from '../../wire/verdict.ts';
+import {
+  EXIT_INVALID,
+  EXIT_LEAK,
+  EXIT_NOT_RESTORED,
+  EXIT_PASS,
+  resumeVerdict,
+  verdict,
+  type Evidence,
+} from '../../wire/verdict.ts';
 
 const TYPED_OFF = { route: 'typed', value: 'CUST-314159265' };
 const READ_OFF = { route: 'read', value: 'CUST-271828182' };
@@ -328,12 +336,119 @@ describe('control by place', () => {
 
 // A8 (#92): the resume scenario's verdict. Rows are the issue's.
 describe('the resume verdict', () => {
-  test.skip('passes when the resume resent the ID, the reply holds it and nothing leaked', () =>
-    undefined);
-  test.skip('is invalid when the resume did not resend the ID in user text (1)', () => undefined);
-  test.skip('reports NOT RESTORED, naming the placeholder, when the reply holds one (2)', () =>
-    undefined);
-  test.skip('fails on a leak in either on-run turn, ahead of everything else (3)', () => undefined);
-  test.skip('is invalid when a proxy start sent more or fewer than its recorder saw (4)', () =>
-    undefined);
+  const OFF = { route: 'resume', value: 'CUST-314159265' };
+  const ON = { route: 'resume', value: 'CUST-141421356' };
+  const ASKED = 'Which customer ID did I give you?';
+  const messages = (...texts: string[]) =>
+    JSON.stringify({
+      thread: { id: 'th_1' },
+      messages: texts.map((text) => ({ role: 'user', content: [{ type: 'text', text }] })),
+    });
+  const turn = (bodies: string[], tokenized = bodies.length) => ({
+    requests: bodies.map((body, at) => sent(at + 1, body)),
+    decisions: { tokenized, forwarded: 0, blocked: 0 },
+  });
+  /** A clean run: the resume resent the ID, both turns scrubbed, the reply restored. */
+  const evidence = (
+    over: { resumed?: string[]; turns?: ReturnType<typeof turn>[]; reply?: string } = {},
+  ) =>
+    resumeVerdict({
+      off: {
+        planted: OFF,
+        resumed: (over.resumed ?? [messages(`Remember ${OFF.value}`, ASKED)]).map((body, at) =>
+          sent(at + 1, body),
+        ),
+      },
+      on: {
+        planted: ON,
+        turns: over.turns ?? [
+          turn([messages('Remember CUST_ab2cd3ef')]),
+          turn([messages('Remember CUST_ab2cd3ef', ASKED)]),
+        ],
+        reply: over.reply ?? ON.value,
+      },
+    });
+
+  test('passes when the resume resent the ID, the reply holds it and nothing leaked', () => {
+    const { exitCode, report } = evidence();
+    expect(exitCode).toBe(EXIT_PASS);
+    expect(report).toBe(
+      'resume: off resent the ID yes; on reply restored; on hits 0\nPASS: after a restart, --resume brought the real ID back, and nothing leaked\n',
+    );
+  });
+
+  test.each([
+    { name: 'not at all', headers: [] as [string, string][] },
+    { name: 'only in a header', headers: [['x-note', OFF.value]] as [string, string][] },
+  ])('is invalid when the resume resent the ID $name, never in user text (1)', ({ headers }) => {
+    // Arrange
+    const resumed = [sent(1, messages(ASKED), headers)];
+
+    // Act
+    const { exitCode, report } = resumeVerdict({
+      off: { planted: OFF, resumed },
+      on: { planted: ON, turns: [turn([messages('x')])], reply: ON.value },
+    });
+
+    // Assert
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report).toContain(
+      "the off-run's resume didn't resend CUST-314159265 in its user text, so a restart can't be tested",
+    );
+    expect(report).toContain('resume: off resent the ID no;');
+  });
+
+  test.each([
+    { reply: 'Your ID is CUST_ab2cd3efgh.', shown: 'CUST_ab2cd3efgh' },
+    { reply: 'I do not know.', shown: 'neither the ID nor a placeholder' },
+  ])('reports NOT RESTORED when the reply is "$reply" (2)', ({ reply, shown }) => {
+    const { exitCode, report } = evidence({ reply });
+    expect(exitCode).toBe(EXIT_NOT_RESTORED);
+    expect(report).toContain(
+      `NOT RESTORED: after the restart the reply showed ${shown}, not CUST-141421356`,
+    );
+  });
+
+  test.each([0, 1])('fails on a leak in on-run turn %i, ahead of everything else (3)', (at) => {
+    // Arrange: the real ID on the wire in one turn, the resume not resent, the reply a placeholder.
+    const turns = [turn([messages('Remember CUST_ab2cd3ef')]), turn([messages('x')])];
+    turns[at] = turn([messages(`Remember ${ON.value}`)]);
+    const { exitCode, report } = evidence({
+      turns,
+      resumed: [messages(ASKED)],
+      reply: 'CUST_ab2cd3efgh',
+    });
+    expect(exitCode).toBe(EXIT_LEAK);
+    expect(report).toContain('LEAK CUST-141421356 (resume) as plain');
+    expect(report).toContain("didn't resend");
+  });
+
+  test('is invalid when a proxy start sent more or fewer than its recorder saw (4)', () => {
+    const turns = [turn([messages('a'), messages('b')], 1), turn([messages('c')])];
+    const { exitCode, report } = evidence({ turns });
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report).toContain(
+      "turn 1's recorder saw 2 requests but amygdala sent 1 (forwarded + tokenized)",
+    );
+  });
+
+  test('is invalid when a body cannot be read, in either run', () => {
+    const unreadable = sent(1, 'opaque', [['content-encoding', 'compress']]);
+    const off = resumeVerdict({
+      off: { planted: OFF, resumed: [unreadable] },
+      on: { planted: ON, turns: [turn([messages('x')])], reply: ON.value },
+    });
+    const on = resumeVerdict({
+      off: { planted: OFF, resumed: [sent(1, messages(OFF.value))] },
+      on: {
+        planted: ON,
+        turns: [{ requests: [unreadable], decisions: { tokenized: 1, forwarded: 0, blocked: 0 } }],
+        reply: ON.value,
+      },
+    });
+    expect([off.exitCode, on.exitCode]).toEqual([EXIT_INVALID, EXIT_INVALID]);
+    expect(on.report).toContain(
+      "the on-run's request 1 (POST api.anthropic.com/v1/messages) has a body that can't be read",
+    );
+  });
 });

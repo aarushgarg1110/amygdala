@@ -158,3 +158,86 @@ export function verdict(evidence: Evidence): Verdict {
   ];
   return { exitCode, report: `${lines.join('\n')}\n` };
 }
+
+/** A reply's text that looks like a placeholder (prefix, "_", lower-case base32), if any. */
+const PLACEHOLDER_SHAPE = /\b[A-Z][A-Z0-9]*_[a-z2-7]{6,}\b/;
+export const EXIT_NOT_RESTORED = 3;
+
+type Decisions = Evidence['on']['decisions'];
+
+/** What the resume scenario left behind (#92). */
+export interface ResumeEvidence {
+  /** The off-run's resume turn, straight to the recorder: it must carry the first turn's ID again. */
+  readonly off: { readonly planted: Planted; readonly resumed: readonly Recorded[] };
+  /** The on-run: each turn through its own start of amygdala, and the resume turn's reply. */
+  readonly on: {
+    readonly planted: Planted;
+    readonly turns: readonly {
+      readonly requests: readonly Recorded[];
+      readonly decisions: Decisions;
+    }[];
+    readonly reply: string;
+  };
+}
+
+/**
+ * The verdict on the resume scenario: a leak in either on-run turn first; then invalid when the
+ * off-run's resume didn't resend the first turn's ID, a body couldn't be read or a start's counts
+ * disagree; then NOT RESTORED when the reply after the restart lacks the real ID.
+ */
+export function resumeVerdict(evidence: ResumeEvidence): Verdict {
+  const { off, on } = evidence;
+  const reasons: string[] = [];
+  const resent = search(off.resumed, [off.planted]);
+  const didResend = resent.hits.some((hit) => hit.where.includes('user text'));
+  if (!didResend) {
+    reasons.push(
+      `the off-run's resume didn't resend ${off.planted.value} in its user text, so a restart can't be tested`,
+    );
+  }
+  const onRequests = on.turns.flatMap((turn) => turn.requests);
+  const onFound = search(onRequests, [on.planted]);
+  for (const [run, found] of [
+    ['off', resent],
+    ['on', onFound],
+  ] as const) {
+    for (const { request, reason } of found.undecodable) {
+      reasons.push(`the ${run}-run's ${about(request)} has a body that can't be read: ${reason}`);
+    }
+  }
+  on.turns.forEach(({ requests, decisions }, at) => {
+    const sent = decisions.forwarded + decisions.tokenized;
+    if (requests.length !== sent) {
+      reasons.push(
+        `turn ${String(at + 1)}'s recorder saw ${String(requests.length)} requests but amygdala sent ${String(sent)} (forwarded + tokenized)`,
+      );
+    }
+  });
+  const leaks = onFound.hits.map(
+    (hit) =>
+      `LEAK ${hit.value} (${hit.route}) as ${hit.form} in the on-run's ${about(hit.request)}, ${hit.where}`,
+  );
+  const restored = on.reply.includes(on.planted.value);
+  const shown = PLACEHOLDER_SHAPE.exec(on.reply)?.[0];
+  const exitCode =
+    leaks.length > 0
+      ? EXIT_LEAK
+      : reasons.length > 0
+        ? EXIT_INVALID
+        : restored
+          ? EXIT_PASS
+          : EXIT_NOT_RESTORED;
+  const outcome = {
+    [EXIT_PASS]: 'PASS: after a restart, --resume brought the real ID back, and nothing leaked',
+    [EXIT_LEAK]: `LEAK: ${String(leaks.length)} hit(s) of the planted ID reached the recorder through amygdala`,
+    [EXIT_INVALID]: 'INVALID: this run proves nothing; fix the reasons above and run again',
+    [EXIT_NOT_RESTORED]: `NOT RESTORED: after the restart the reply showed ${shown ?? 'neither the ID nor a placeholder'}, not ${on.planted.value}`,
+  }[exitCode];
+  const lines = [
+    `resume: off resent the ID ${didResend ? 'yes' : 'no'}; on reply ${restored ? 'restored' : 'not restored'}; on hits ${String(onFound.hits.length)}`,
+    ...reasons,
+    ...leaks,
+    outcome,
+  ];
+  return { exitCode, report: `${lines.join('\n')}\n` };
+}
