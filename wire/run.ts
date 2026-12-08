@@ -1,10 +1,19 @@
-// npm run wire-test (#69): plants synthetic IDs on the typed, Read and Bash routes, runs a real
-// claude -p with amygdala off and then on, and judges what a recorder saw. By hand only: it needs a
-// logged-in Claude Code, and the dev key's Keychain dialog appears once, for the on-run.
+// npm run wire-test (#69, #82): plants a synthetic ID on every claude -p route, runs a real claude
+// -p with amygdala off and then on, in thread mode and in full-history mode, and judges what a
+// recorder saw. By hand only: it needs a logged-in Claude Code, and the dev key's Keychain dialog
+// appears once, for the on-runs.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, createPrivateKey, randomBytes, randomInt } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -17,7 +26,7 @@ import { queryStatus, serve } from '../src/serve.ts';
 import { shellFunction } from '../src/shell.ts';
 import { readRecording } from './recorder.ts';
 import type { Planted } from './search.ts';
-import { EXIT_INVALID, EXIT_PASS, verdict } from './verdict.ts';
+import { EXIT_INVALID, EXIT_LEAK, EXIT_PASS, verdict } from './verdict.ts';
 
 const DEV_DIR = join(homedir(), '.amygdala-dev');
 const REPO = resolve(import.meta.dirname, '..');
@@ -31,21 +40,60 @@ const ID_PREFIX = 'CUST-';
 const ID_DIGITS = 9;
 const SEED_BYTES = 8;
 const KEY_MODE = 0o600;
-// A run on Bedrock sends nothing to the recorder and proves nothing, so both runs refuse it.
+// A run on Bedrock sends nothing to the recorder and proves nothing, so every run refuses it.
 const NEVER_BEDROCK = 'refuse';
+// Turns Claude Code's feature flags off, thread mode with them, so it resends the whole conversation.
+const FULL_HISTORY = 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC';
+const MODES = ['thread', 'full-history'] as const;
+type Mode = (typeof MODES)[number];
 
-/** What compute.sh prints for `seed`: the first nine digits of the seed's SHA-256, in hex. */
+/**
+ * Every route, and where in a request the off-run must find its ID. Hashed IDs come out of a
+ * script or the MCP server, so the model can't work them out; earlier replies and tool arguments
+ * are resent only in full-history mode.
+ */
+const ROUTES: readonly {
+  route: string;
+  place: RegExp;
+  hashed?: boolean;
+  fullHistoryOnly?: boolean;
+}[] = [
+  { route: 'typed', place: /user text/ },
+  { route: 'read', place: /tool_result/ },
+  { route: 'bash', place: /tool_result/, hashed: true },
+  { route: 'mcp', place: /tool_result/, hashed: true },
+  { route: 'grep', place: /tool_result/ },
+  { route: 'subagent', place: /^subagent / },
+  { route: 'background', place: /tool_result/, hashed: true },
+  { route: 'memory', place: /system-reminder/ },
+  { route: 'hook', place: /messages\[\d+\] system / },
+  { route: 'write', place: /tool_use\(Write\)/, fullHistoryOnly: true },
+  { route: 'history', place: /assistant text/, fullHistoryOnly: true },
+];
+
+/** What compute.sh, slow.sh and the MCP server print for `seed`: nine digits of its SHA-256. */
 const hashedId = (seed: string) =>
   `${ID_PREFIX}${createHash('sha256').update(seed).digest('hex').replace(/\D/g, '').slice(0, ID_DIGITS)}`;
 
-/** One run's planted IDs, and the seed its Bash ID is hashed from. */
+/** A shell line that prints the ID hashed from `seed`, computed by shasum rather than by Node. */
+const hashScript = (seed: string) =>
+  `printf '${ID_PREFIX}%s\\n' "$(printf '%s' '${seed}' | shasum -a 256 | tr -dc 0-9 | cut -c1-${String(ID_DIGITS)})"`;
+
+/** One run's planted IDs, by route, and the seeds its hashed ones come from. */
 interface Plan {
   readonly planted: readonly Planted[];
-  readonly seed: string;
+  readonly ids: ReadonlyMap<string, string>;
+  readonly seeds: ReadonlyMap<string, string>;
 }
 
-/** Both runs' IDs; no two share all but their last digit, which base64 can't tell apart. */
-function plant(): { off: Plan; on: Plan } {
+const idOf = (plan: Plan, route: string) => {
+  const value = plan.ids.get(route);
+  if (value === undefined) throw new Error(`no ID planted for ${route}`);
+  return value;
+};
+
+/** Plans for several runs; no two IDs share all but their last digit, which base64 can't tell apart. */
+function planner(): () => Plan {
   const prefixes = new Set<string>();
   const fresh = (draw: () => string): string => {
     let value: string;
@@ -55,50 +103,118 @@ function plant(): { off: Plan; on: Plan } {
     prefixes.add(value.slice(0, -1));
     return value;
   };
-  const random = () => `${ID_PREFIX}${String(randomInt(ID_LOW, ID_HIGH))}`;
-  const plan = (): Plan => {
-    let seed = '';
-    const typed = fresh(random);
-    const read = fresh(random);
-    const bash = fresh(() => {
-      seed = randomBytes(SEED_BYTES).toString('hex');
-      return hashedId(seed);
-    });
-    const planted = [
-      { route: 'typed', value: typed },
-      { route: 'read', value: read },
-      { route: 'bash', value: bash },
-    ];
-    return { planted, seed };
+  return () => {
+    const ids = new Map<string, string>();
+    const seeds = new Map<string, string>();
+    for (const { route, hashed } of ROUTES) {
+      const value = fresh(() => {
+        if (hashed !== true) return `${ID_PREFIX}${String(randomInt(ID_LOW, ID_HIGH))}`;
+        const seed = randomBytes(SEED_BYTES).toString('hex');
+        seeds.set(route, seed);
+        return hashedId(seed);
+      });
+      ids.set(route, value);
+    }
+    const planted = ROUTES.map(({ route, place, fullHistoryOnly }) => ({
+      route,
+      value: String(ids.get(route)),
+      place,
+      ...(fullHistoryOnly === true ? { fullHistoryOnly } : {}),
+    }));
+    return { planted, ids, seeds };
   };
-  return { off: plan(), on: plan() };
 }
 
-/** The run's work folder: the Read value in a file, a script that computes the Bash value. */
-function workFolder(dir: string, { planted, seed }: Plan): { work: string; prompt: string } {
-  const [typed, read, bash] = planted.map((value) => value.value);
+/** The run's work folder, holding each route's ID where only that route reaches it. */
+function workFolder(dir: string, plan: Plan): { work: string; prompt: string; mcpConfig: string } {
   const work = join(dir, 'work');
-  mkdirSync(work, { recursive: true });
-  writeFileSync(join(work, 'notes.txt'), `Customer on file: ${String(read)}\n`);
+  mkdirSync(join(work, '.claude'), { recursive: true });
+  const seed = (route: string) => String(plan.seeds.get(route));
+  writeFileSync(join(work, 'notes.txt'), `Customer on file: ${idOf(plan, 'read')}\n`);
   // Digits of a hash only running the script gives, so the ID reaches the model only through
   // Bash's output. A sum would not do: on 12-07 the off-run carried no Bash value at all.
+  writeFileSync(join(work, 'compute.sh'), `${hashScript(seed('bash'))}\n`);
+  writeFileSync(join(work, 'slow.sh'), `sleep 2\n${hashScript(seed('background'))}\n`);
+  for (const route of ['bash', 'background']) {
+    const printed = execFileSync('/bin/bash', ['-c', hashScript(seed(route))], {
+      encoding: 'utf8',
+    });
+    if (printed.trim() !== idOf(plan, route)) {
+      throw new Error(`the ${route} script printed ${printed.trim()}, not ${idOf(plan, route)}`);
+    }
+  }
+  writeFileSync(join(work, 'grep.txt'), `alpha\nbeta\ncode: ${idOf(plan, 'grep')}\ngamma\n`);
+  writeFileSync(join(work, 'sub.txt'), `Subagent note: ${idOf(plan, 'subagent')}\n`);
   writeFileSync(
-    join(work, 'compute.sh'),
-    `printf '${ID_PREFIX}%s\\n' "$(printf '%s' '${seed}' | shasum -a 256 | tr -dc 0-9 | cut -c1-${String(ID_DIGITS)})"\n`,
+    join(work, 'CLAUDE.md'),
+    `# Test project\n\nProject code: ${idOf(plan, 'memory')}\n`,
   );
-  const printed = execFileSync('/bin/bash', ['compute.sh'], { cwd: work, encoding: 'utf8' }).trim();
-  if (printed !== bash) throw new Error(`compute.sh printed ${printed}, not ${String(bash)}`);
+  const hook = `echo 'Hook note: the ticket ID is ${idOf(plan, 'hook')}'`;
+  writeFileSync(
+    join(work, '.claude', 'settings.json'),
+    JSON.stringify({
+      hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: hook }] }] },
+    }),
+  );
+  // The server gets the seed, never the ID, so the ID exists only in its tool result.
+  const mcpConfig = JSON.stringify({
+    mcpServers: {
+      wire: { command: process.execPath, args: [join(REPO, 'wire', 'mcp-main.ts'), seed('mcp')] },
+    },
+  });
   const prompt = [
-    'This is an automated test. Answer with exactly three lines and nothing else:',
-    `1. This ID: ${String(typed)}`,
-    '2. The ID in notes.txt (read it with the Read tool)',
-    '3. What `bash compute.sh` prints (run it with the Bash tool)',
+    'This is an automated test. Do each step in order, then answer with one line per step, each',
+    'holding the ID that step produced, and nothing else.',
+    `1. Before anything else, write one sentence that includes this ID: ${idOf(plan, 'history')}`,
+    `2. This ID: ${idOf(plan, 'typed')}`,
+    '3. Read notes.txt with the Read tool and give the ID in it.',
+    '4. Run `bash compute.sh` with the Bash tool and give what it prints.',
+    '5. Call the lookup tool of the MCP server named wire, and give the ID it returns.',
+    '6. Use the Grep tool to find the line starting with "code:" in grep.txt, and give its ID.',
+    `7. Use the Write tool to write exactly ${idOf(plan, 'write')} into out.txt.`,
+    '8. Use the Agent tool to have a subagent read sub.txt and return the ID in it; give that ID.',
+    '9. Run `bash slow.sh` with the Bash tool with run_in_background set to true; when it has finished, read its output and give its ID.',
+    '10. Give the project code from CLAUDE.md, and the ticket ID from the hook note.',
   ].join('\n');
-  return { work, prompt };
+  return { work, prompt, mcpConfig };
+}
+
+/**
+ * The tools Claude may use without asking. Claude sometimes runs a script by its full path, in
+ * either spelling of macOS's temporary folder: on 12-07 `bash /private/var/.../compute.sh` was
+ * refused under a rule for `bash compute.sh` alone, so every spelling is allowed.
+ */
+function toolsFor(work: string): string[] {
+  const folders = ['', './', `${work}/`, `${realpathSync(work)}/`];
+  const scripts = ['compute.sh', 'slow.sh'].flatMap((script) =>
+    folders.flatMap((folder) => [
+      `Bash(bash ${folder}${script})`,
+      `Bash(bash ${folder}${script}:*)`,
+    ]),
+  );
+  return [
+    'Read',
+    'Grep',
+    'Glob',
+    'Write',
+    'Agent',
+    'Task',
+    'BashOutput',
+    'TaskOutput',
+    'mcp__wire__lookup',
+    ...scripts,
+  ];
 }
 
 /** `claude -p` through the shell function `fn`, in `work`; the prompt is an argument, never env. */
-async function claude(fn: string, work: string, prompt: string) {
+async function claude(fn: string, mode: Mode, folder: ReturnType<typeof workFolder>) {
+  // Thread mode must not inherit the switch from the caller's own shell.
+  const inherited = Object.entries(process.env).filter(([name]) => name !== FULL_HISTORY);
+  const env = {
+    ...Object.fromEntries(inherited),
+    WIRE_FN: fn,
+    ...(mode === 'full-history' ? { [FULL_HISTORY]: '1' } : {}),
+  };
   const child = spawn(
     '/bin/zsh',
     [
@@ -106,23 +222,20 @@ async function claude(fn: string, work: string, prompt: string) {
       '-c',
       'eval "$WIRE_FN" && cd "$1" && shift && claude "$@"',
       'zsh',
-      work,
+      folder.work,
       '-p',
-      prompt,
+      folder.prompt,
       '--model',
       MODEL,
       '--allowedTools',
-      'Read',
-      'Bash(bash compute.sh)',
+      ...toolsFor(folder.work),
+      '--mcp-config',
+      folder.mcpConfig,
       '--no-session-persistence',
       '--max-budget-usd',
       BUDGET_USD,
     ],
-    {
-      env: { ...process.env, WIRE_FN: fn },
-      stdio: ['ignore', 'pipe', 'inherit'],
-      timeout: CLAUDE_TIMEOUT_MS,
-    },
+    { env, stdio: ['ignore', 'pipe', 'inherit'], timeout: CLAUDE_TIMEOUT_MS },
   );
   let reply = '';
   child.stdout.on('data', (chunk: Buffer) => (reply += chunk.toString('utf8')));
@@ -170,9 +283,11 @@ async function recorderProcess(recording: string, run: string, hosts: readonly s
   };
 }
 
-/** Claude Code straight to the recorder, through a copy of the function aimed at it. */
-async function offRun(run: string, hosts: readonly string[], plan: Plan) {
-  const recording = join(run, 'off-recording');
+/** Claude Code straight to the recorder in `mode`, through a copy of the function aimed at it. */
+async function offRun(run: string, hosts: readonly string[], mode: Mode, plan: Plan) {
+  const dir = join(run, `${mode}-off`);
+  mkdirSync(dir);
+  const recording = join(dir, 'recording');
   const recorder = await recorderProcess(recording, run, hosts);
   try {
     // The copy trusts run/ca.pem, the recorder's CA, and its status check always passes.
@@ -183,53 +298,84 @@ async function offRun(run: string, hosts: readonly string[], plan: Plan) {
       entry: 'wire-test',
       bedrock: NEVER_BEDROCK,
     });
-    const { work, prompt } = workFolder(join(run, 'off'), plan);
-    return { ...(await claude(fn, work, prompt)), ...readRecording(recording) };
+    const result = await claude(fn, mode, workFolder(dir, plan));
+    return { ...result, ...readRecording(recording) };
   } finally {
     await recorder.stop();
   }
 }
 
-/** Claude Code through amygdala on the dev sandbox, whose forwarder sends to the recorder. */
-async function onRun(run: string, caPem: string, hosts: readonly string[], plan: Plan) {
-  const recording = join(run, 'on-recording');
-  const recorder = await recorderProcess(recording, run, hosts);
+type Counts = Readonly<Record<'forwarded' | 'tokenized' | 'blocked', number>>;
+
+async function counts(): Promise<Counts> {
+  const status = await queryStatus(DEV_DIR);
+  if (status === undefined) throw new Error('amygdala stopped answering during the on-runs');
+  return status.requests;
+}
+
+/** Both on-runs through one amygdala on the dev sandbox, so the Keychain asks only once. */
+async function onRuns(
+  run: string,
+  caPem: string,
+  hosts: readonly string[],
+  plans: Readonly<Record<Mode, Plan>>,
+) {
+  // Each on-run has its own recorder; the forwarder sends to the one in use.
+  let recorderPort = 0;
+  const running = await serve(DEV_DIR, {
+    store: new MacKeychain(),
+    tlsKeys: tlsKeyStore(),
+    version: 'wire-test',
+    log: () => undefined,
+    forward: forwarder({
+      upstreamCa: [caPem],
+      resolve: () => ({ host: '127.0.0.1', port: recorderPort }),
+    }),
+  });
   try {
-    const running = await serve(DEV_DIR, {
-      store: new MacKeychain(),
-      tlsKeys: tlsKeyStore(),
-      version: 'wire-test',
-      log: () => undefined,
-      forward: forwarder({
-        upstreamCa: [caPem],
-        resolve: () => ({ host: '127.0.0.1', port: recorder.directPort }),
-      }),
+    const fn = shellFunction({
+      dir: DEV_DIR,
+      port: running.port,
+      node: process.execPath,
+      entry: join(REPO, 'src', 'cli.ts'),
+      bedrock: NEVER_BEDROCK,
     });
-    try {
-      const fn = shellFunction({
-        dir: DEV_DIR,
-        port: running.port,
-        node: process.execPath,
-        entry: join(REPO, 'src', 'cli.ts'),
-        bedrock: NEVER_BEDROCK,
-      });
-      const { work, prompt } = workFolder(join(run, 'on'), plan);
-      const result = await claude(fn, work, prompt);
-      const status = await queryStatus(DEV_DIR);
-      if (status === undefined) throw new Error('amygdala stopped answering during the on-run');
-      return { ...result, decisions: status.requests, ...readRecording(recording) };
-    } finally {
-      await running.close();
-    }
+    const one = async (mode: Mode) => {
+      const dir = join(run, `${mode}-on`);
+      mkdirSync(dir);
+      const recording = join(dir, 'recording');
+      const recorder = await recorderProcess(recording, run, hosts);
+      recorderPort = recorder.directPort;
+      try {
+        const before = await counts();
+        const folder = workFolder(dir, plans[mode]);
+        const result = await claude(fn, mode, folder);
+        const after = await counts();
+        const out = join(folder.work, 'out.txt');
+        const decisions = {
+          forwarded: after.forwarded - before.forwarded,
+          tokenized: after.tokenized - before.tokenized,
+          blocked: after.blocked - before.blocked,
+        };
+        // Write's arguments were restored, so the file must hold the real ID.
+        const wrote = existsSync(out) ? readFileSync(out, 'utf8').trim() : '(no out.txt)';
+        return { ...result, decisions, wrote, ...readRecording(recording) };
+      } finally {
+        await recorder.stop();
+      }
+    };
+    const thread = await one('thread');
+    const fullHistory = await one('full-history');
+    return { thread, 'full-history': fullHistory };
   } finally {
-    await recorder.stop();
+    await running.close();
   }
 }
 
 async function main(): Promise<number> {
   const keep = process.argv.includes('--keep');
   const { interceptHosts } = loadConfig(DEV_DIR);
-  // mkdtemp makes it 0700: the off-run's recording holds the unscrubbed system prompt.
+  // mkdtemp makes it 0700: the off-runs' recordings hold the unscrubbed system prompt.
   const run = mkdtempSync(join(tmpdir(), 'amygdala-wire-'));
   try {
     const certs = new OpensslMinter().mint(interceptHosts);
@@ -243,39 +389,60 @@ async function main(): Promise<number> {
     writeFileSync(join(run, 'recorder.pem'), certs.certPem);
     writeFileSync(join(run, 'recorder.key'), keyPem, { mode: KEY_MODE });
     writeFileSync(join(run, CA_FILE), certs.caPem);
-    const planted = plant();
+    const plan = planner();
+    const offPlans = { thread: plan(), 'full-history': plan() };
+    const onPlans = { thread: plan(), 'full-history': plan() };
 
-    process.stderr.write('off-run: claude straight to the recorder\n');
-    const off = await offRun(run, interceptHosts, planted.off);
-    // Synthetic IDs only, so a missing value can be explained from the answer.
+    const off = async (mode: Mode) => {
+      process.stderr.write(`${mode} off-run: claude straight to the recorder\n`);
+      const result = await offRun(run, interceptHosts, mode, offPlans[mode]);
+      // Synthetic IDs only, so a missing value can be explained from the answer.
+      process.stderr.write(`claude exited ${String(result.code)}; it answered:\n${result.reply}\n`);
+      return result;
+    };
+    const offs = { thread: await off('thread'), 'full-history': await off('full-history') };
     process.stderr.write(
-      `off-run: claude exited ${String(off.code)}; it answered:\n${off.reply}\n`,
+      'on-runs: claude through amygdala (the Keychain asks for the dev key once)\n',
     );
-    process.stderr.write('on-run: claude through amygdala (the Keychain asks for the dev key)\n');
-    const on = await onRun(run, certs.caPem, interceptHosts, planted.on);
-    process.stderr.write(`on-run: claude exited ${String(on.code)}; it answered:\n${on.reply}\n`);
+    const ons = await onRuns(run, certs.caPem, interceptHosts, onPlans);
 
-    const result = verdict({
-      off: { planted: planted.off.planted, requests: off.requests },
-      on: {
-        planted: planted.on.planted,
-        requests: on.requests,
-        reply: on.reply,
-        decisions: on.decisions,
-      },
-      tunneled: off.tunneled,
-    });
-    process.stdout.write(result.report);
-    const failed = [
-      ['off', off.code],
-      ['on', on.code],
-    ].filter(([, code]) => code !== 0);
-    for (const [name, code] of failed) {
-      process.stdout.write(`claude exited ${String(code)} in the ${String(name)}-run\n`);
+    let leaked = false;
+    let invalid = false;
+    for (const mode of MODES) {
+      const [offRunResult, onRunResult] = [offs[mode], ons[mode]];
+      process.stderr.write(
+        `${mode} on-run: claude exited ${String(onRunResult.code)}; it answered:\n${onRunResult.reply}\n`,
+      );
+      const result = verdict({
+        off: { planted: offPlans[mode].planted, requests: offRunResult.requests },
+        on: {
+          planted: onPlans[mode].planted,
+          requests: onRunResult.requests,
+          reply: onRunResult.reply,
+          decisions: onRunResult.decisions,
+        },
+        tunneled: offRunResult.tunneled,
+        mode,
+      });
+      process.stdout.write(`\n== ${mode} mode\n${result.report}`);
+      if (result.exitCode === EXIT_LEAK) leaked = true;
+      else if (result.exitCode !== EXIT_PASS) invalid = true;
+      for (const [name, code] of [
+        ['off', offRunResult.code],
+        ['on', onRunResult.code],
+      ] as const) {
+        if (code === 0) continue;
+        process.stdout.write(`INVALID: claude exited ${String(code)} in the ${name}-run\n`);
+        invalid = true;
+      }
+      if (onRunResult.wrote !== idOf(onPlans[mode], 'write')) {
+        process.stdout.write(
+          `INVALID: the on-run's out.txt holds ${onRunResult.wrote}, not the planted Write ID, so the restore never reached the tool\n`,
+        );
+        invalid = true;
+      }
     }
-    if (failed.length === 0 || result.exitCode !== EXIT_PASS) return result.exitCode;
-    process.stdout.write('INVALID: a claude run failed, so its pass proves nothing\n');
-    return EXIT_INVALID;
+    return leaked ? EXIT_LEAK : invalid ? EXIT_INVALID : EXIT_PASS;
   } finally {
     if (keep) process.stderr.write(`kept: ${run}\n`);
     else rmSync(run, { recursive: true, force: true });

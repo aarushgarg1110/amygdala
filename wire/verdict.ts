@@ -1,5 +1,5 @@
 // The wire test's verdict (#69): a leak, a run that proves nothing, or a pass.
-import { search, type Planted, type Recorded } from './search.ts';
+import { modeOf, search, type Mode, type Planted, type Recorded } from './search.ts';
 
 export const EXIT_PASS = 0;
 export const EXIT_LEAK = 1;
@@ -23,6 +23,8 @@ export interface Evidence {
   };
   /** Hosts the off-run's recorder tunneled without reading them. */
   readonly tunneled: readonly string[];
+  /** The mode both runs were meant to use: a run in another proves nothing about this one. */
+  readonly mode?: Mode;
 }
 
 export interface Verdict {
@@ -53,21 +55,50 @@ function table(rows: readonly Row[]): string[] {
 
 /**
  * The verdict on two runs. Any hit in the on-run is a leak, whatever else went wrong. Otherwise
- * the run is invalid when the control missed a value, a route never happened, a body couldn't be
- * read or the counts disagree, since a clean on-run would then prove nothing. Every reason is given.
+ * the run is invalid when the control missed a value or found it only outside its place, a route
+ * never happened, a body couldn't be read, the counts disagree or the two runs ran in different
+ * modes, since a clean on-run would then prove nothing. Every reason is given.
  */
 export function verdict(evidence: Evidence): Verdict {
   const { off, on } = evidence;
   const offFound = search(off.requests, off.planted);
   const onFound = search(on.requests, on.planted);
   const reasons: string[] = [];
+  const offMode = modeOf(off.requests);
+  const onMode = modeOf(on.requests);
+  for (const [run, actual] of [
+    ['off', offMode],
+    ['on', onMode],
+  ] as const) {
+    if (evidence.mode !== undefined && actual !== evidence.mode) {
+      reasons.push(`the ${run}-run was meant for ${evidence.mode} mode but ran in ${actual} mode`);
+    }
+  }
+  if (offMode !== onMode) {
+    reasons.push(
+      `the off-run ran in ${offMode} mode but the on-run in ${onMode} mode, so the control doesn't cover the same routes`,
+    );
+  }
 
+  // Thread mode never resends earlier turns, so a route that lives only there can't be expected.
+  const notSentAgain = (planted: Planted) =>
+    planted.fullHistoryOnly === true && offMode === 'thread';
   const missedByControl = off.planted.filter(
-    (planted) => !offFound.hits.some((hit) => same(hit, planted)),
+    (planted) =>
+      !notSentAgain(planted) &&
+      !offFound.hits.some(
+        (hit) =>
+          same(hit, planted) && (planted.place === undefined || planted.place.test(hit.where)),
+      ),
   );
   for (const planted of missedByControl) {
+    const elsewhere = [
+      ...new Set(offFound.hits.filter((hit) => same(hit, planted)).map((hit) => hit.where)),
+    ];
     reasons.push(
-      `the off-run never carried ${planted.value} (${planted.route}), so a leak there could not have been seen`,
+      elsewhere.length > 0
+        ? `the off-run carried ${planted.value} (${planted.route}) only at ${elsewhere.join('; ')}, not at ${String(planted.place?.source)}, so the route never happened`
+        : `the off-run never carried ${planted.value} (${planted.route}), so a leak there could not have been seen`,
     );
   }
   const notInReply = on.planted.filter((planted) => !on.reply.includes(planted.value));
@@ -99,7 +130,11 @@ export function verdict(evidence: Evidence): Verdict {
   const routes = [...new Set([...off.planted, ...on.planted].map((planted) => planted.route))];
   const rows = routes.map((route) => ({
     route,
-    off: missedByControl.some((planted) => planted.route === route) ? 'missing' : 'found',
+    off: off.planted.some((planted) => planted.route === route && notSentAgain(planted))
+      ? 'not sent again (thread mode)'
+      : missedByControl.some((planted) => planted.route === route)
+        ? 'missing'
+        : 'found',
     on: `${String(onFound.hits.filter((hit) => hit.route === route).length)} hits`,
     reply: notInReply.some((planted) => planted.route === route) ? 'missing' : 'whole',
   }));
@@ -113,6 +148,7 @@ export function verdict(evidence: Evidence): Verdict {
     ...table(rows),
     '',
     `requests: off ${String(off.requests.length)}, on ${String(on.requests.length)}; amygdala ${String(tokenized)} tokenized, ${String(forwarded)} forwarded, ${String(blocked)} blocked`,
+    `mode: off ${offMode}, on ${onMode}`,
     ...(evidence.tunneled.length > 0
       ? [`tunneled by the off-run, not read: ${evidence.tunneled.join(', ')}`]
       : []),
