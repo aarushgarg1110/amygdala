@@ -208,3 +208,28 @@ describe('bodies it cannot read', () => {
     expect(undecodable).toHaveLength(1);
   });
 });
+
+// D2a (#80): where in a messages request a hit sits. Rows are #80's.
+describe('places in a messages request', () => {
+  test.skip.each([
+    'system',
+    'tools',
+    'user text',
+    'a system reminder',
+    'a system-role message',
+    'a tool_result, its tool resolved by id',
+    'a tool_use input',
+    'assistant text',
+    'another top-level key',
+  ])('names the place of a value in %s (1)', () => undefined);
+  test.skip('tags a request with an agent id header as subagent (1)', () => undefined);
+  test.skip.each(['a body that is not JSON', 'JSON without messages'])(
+    'keeps body as the place for %s (2)',
+    () => undefined,
+  );
+  test.skip('reports a raw hit that no part holds as body (2)', () => undefined);
+});
+
+describe('the mode of a run', () => {
+  test.skip.each(['thread', 'full-history'])('reads a %s run (5)', () => undefined);
+});

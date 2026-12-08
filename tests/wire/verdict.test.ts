@@ -188,3 +188,14 @@ describe('leak', () => {
     expect(report).not.toMatch(/^INVALID: /m);
   });
 });
+
+// D2a (#80): the control by place, and the run's mode. Rows are #80's.
+describe('control by place', () => {
+  test.skip('accepts a value found in its named place', () => undefined);
+  test.skip('is invalid when a value is found only outside its named place, naming both (3)', () =>
+    undefined);
+  test.skip('does not expect a full-history route in a thread-mode run (4)', () => undefined);
+  test.skip('expects a full-history route in a full-history run (4)', () => undefined);
+  test.skip('is invalid when the off and on runs ran in different modes (5)', () => undefined);
+  test.skip('still counts an on-run hit as a leak wherever it sits', () => undefined);
+});
