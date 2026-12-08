@@ -343,3 +343,15 @@ describe('loadConfig', () => {
     expect(() => loadConfig(dir)).toThrow(expect.objectContaining({ code: 'EISDIR' }));
   });
 });
+
+// E1b (#98): the smiles detector's config. Rows are #98's.
+describe('smiles detector config', () => {
+  test.skip.each([
+    ['no mode', 'denylist'],
+    ['mode "all"', 'all'],
+  ])('reads a smiles entry with %s as %s (1)', () => undefined);
+  test.skip('refuses mode "some", naming detectors[i].mode (1)', () => undefined);
+  test.skip('refuses a second smiles entry (1)', () => undefined);
+  test.skip('refuses mode on a pattern entry as an unknown key (1)', () => undefined);
+  test.skip("loads the default config's smiles example once uncommented (11)", () => undefined);
+});
