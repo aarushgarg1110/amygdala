@@ -424,16 +424,17 @@ async function savedTurn(fn: string, work: string, args: readonly string[]) {
     : { code, session: undefined, reply: out };
 }
 
-/** The transcripts a saved turn left in ~/.claude/projects; synthetic, and removed afterwards. */
-function forgetSessions(sessions: readonly string[]) {
+/**
+ * Claude Code keeps a folder per working directory in ~/.claude/projects (transcripts, memory,
+ * subagent notes), named after the directory's real path. The runs' work folders are all inside
+ * `run`, a fresh mkdtemp folder, so a name starting with its spelling can only be theirs.
+ */
+function forgetProjects(run: string) {
   const projects = join(homedir(), '.claude', 'projects');
-  for (const project of existsSync(projects) ? readdirSync(projects) : []) {
-    for (const session of sessions) {
-      rmSync(join(projects, project, `${session}.jsonl`), { force: true });
-    }
-    if (readdirSync(join(projects, project)).length === 0) {
-      rmSync(join(projects, project), { recursive: true, force: true });
-    }
+  const spelling = realpathSync(run).replace(/[^a-zA-Z0-9]/g, '-');
+  if (!spelling.includes('amygdala-wire-') || !existsSync(projects)) return;
+  for (const name of readdirSync(projects).filter((entry) => entry.startsWith(spelling))) {
+    rmSync(join(projects, name), { recursive: true, force: true });
   }
 }
 
@@ -447,99 +448,92 @@ async function resumeScenario(run: string, caPem: string, hosts: readonly string
   const onId = idOf(plan(), 'typed');
   const remember = (value: string) =>
     `This is an automated test. Remember this customer ID: ${value}. Reply with OK only.`;
-  const sessions: string[] = [];
-  try {
-    // Off: each turn through its own recorder, the copy of the function aimed at it.
-    const offWork = join(run, 'resume-off');
-    mkdirSync(offWork);
-    const offTurn = async (name: string, args: readonly string[]) => {
-      const recording = join(run, `resume-off-${name}`);
-      const recorder = await recorderProcess(recording, run, hosts);
+  // Off: each turn through its own recorder, the copy of the function aimed at it.
+  const offWork = join(run, 'resume-off');
+  mkdirSync(offWork);
+  const offTurn = async (name: string, args: readonly string[]) => {
+    const recording = join(run, `resume-off-${name}`);
+    const recorder = await recorderProcess(recording, run, hosts);
+    try {
+      const fn = shellFunction({
+        dir: run,
+        port: recorder.proxyPort,
+        node: '/usr/bin/true',
+        entry: 'wire-test',
+        bedrock: NEVER_BEDROCK,
+      });
+      const result = await savedTurn(fn, offWork, args);
+      return { ...result, ...readRecording(recording) };
+    } finally {
+      await recorder.stop();
+    }
+  };
+  process.stderr.write('resume off-run: a turn, then --resume, straight to the recorder\n');
+  const offFirst = await offTurn('first', ['-p', remember(offId)]);
+  const offResumed = await offTurn('resume', [
+    '-p',
+    '--resume',
+    String(offFirst.session),
+    ASK_BACK,
+  ]);
+
+  // On: each turn through its own start of amygdala, so the second starts with an empty map.
+  const onWork = join(run, 'resume-on');
+  mkdirSync(onWork);
+  let recorderPort = 0;
+  const onTurn = async (name: string, args: readonly string[]) => {
+    const recording = join(run, `resume-on-${name}`);
+    const recorder = await recorderProcess(recording, run, hosts);
+    recorderPort = recorder.directPort;
+    try {
+      process.stderr.write(
+        `resume on-run, ${name}: starting amygdala (the Keychain asks for the dev key)\n`,
+      );
+      const running = await serve(DEV_DIR, {
+        store: new MacKeychain(),
+        tlsKeys: tlsKeyStore(),
+        version: 'wire-test',
+        log: () => undefined,
+        forward: forwarder({
+          upstreamCa: [caPem],
+          resolve: () => ({ host: '127.0.0.1', port: recorderPort }),
+        }),
+      });
       try {
         const fn = shellFunction({
-          dir: run,
-          port: recorder.proxyPort,
-          node: '/usr/bin/true',
-          entry: 'wire-test',
+          dir: DEV_DIR,
+          port: running.port,
+          node: process.execPath,
+          entry: join(REPO, 'src', 'cli.ts'),
           bedrock: NEVER_BEDROCK,
         });
-        const result = await savedTurn(fn, offWork, args);
-        if (result.session !== undefined) sessions.push(result.session);
-        return { ...result, ...readRecording(recording) };
+        const result = await savedTurn(fn, onWork, args);
+        const decisions = await counts();
+        return { ...result, decisions, ...readRecording(recording) };
       } finally {
-        await recorder.stop();
+        await running.close();
       }
-    };
-    process.stderr.write('resume off-run: a turn, then --resume, straight to the recorder\n');
-    const offFirst = await offTurn('first', ['-p', remember(offId)]);
-    const offResumed = await offTurn('resume', [
-      '-p',
-      '--resume',
-      String(offFirst.session),
-      ASK_BACK,
-    ]);
+    } finally {
+      await recorder.stop();
+    }
+  };
+  const onFirst = await onTurn('first', ['-p', remember(onId)]);
+  const onResumed = await onTurn('resume', ['-p', '--resume', String(onFirst.session), ASK_BACK]);
+  process.stderr.write(`resume on-run: it answered:\n${onResumed.reply}\n`);
 
-    // On: each turn through its own start of amygdala, so the second starts with an empty map.
-    const onWork = join(run, 'resume-on');
-    mkdirSync(onWork);
-    let recorderPort = 0;
-    const onTurn = async (name: string, args: readonly string[]) => {
-      const recording = join(run, `resume-on-${name}`);
-      const recorder = await recorderProcess(recording, run, hosts);
-      recorderPort = recorder.directPort;
-      try {
-        process.stderr.write(
-          `resume on-run, ${name}: starting amygdala (the Keychain asks for the dev key)\n`,
-        );
-        const running = await serve(DEV_DIR, {
-          store: new MacKeychain(),
-          tlsKeys: tlsKeyStore(),
-          version: 'wire-test',
-          log: () => undefined,
-          forward: forwarder({
-            upstreamCa: [caPem],
-            resolve: () => ({ host: '127.0.0.1', port: recorderPort }),
-          }),
-        });
-        try {
-          const fn = shellFunction({
-            dir: DEV_DIR,
-            port: running.port,
-            node: process.execPath,
-            entry: join(REPO, 'src', 'cli.ts'),
-            bedrock: NEVER_BEDROCK,
-          });
-          const result = await savedTurn(fn, onWork, args);
-          if (result.session !== undefined) sessions.push(result.session);
-          const decisions = await counts();
-          return { ...result, decisions, ...readRecording(recording) };
-        } finally {
-          await running.close();
-        }
-      } finally {
-        await recorder.stop();
-      }
-    };
-    const onFirst = await onTurn('first', ['-p', remember(onId)]);
-    const onResumed = await onTurn('resume', ['-p', '--resume', String(onFirst.session), ASK_BACK]);
-    process.stderr.write(`resume on-run: it answered:\n${onResumed.reply}\n`);
-
-    const result = resumeVerdict({
-      off: { planted: { route: 'resume', value: offId }, resumed: offResumed.requests },
-      on: {
-        planted: { route: 'resume', value: onId },
-        turns: [onFirst, onResumed].map(({ requests, decisions }) => ({ requests, decisions })),
-        reply: onResumed.reply,
-      },
-    });
-    process.stdout.write(result.report);
-    const failed = [offFirst, offResumed, onFirst, onResumed].filter(({ code }) => code !== 0);
-    if (failed.length === 0 || result.exitCode === EXIT_LEAK) return result.exitCode;
-    process.stdout.write(`INVALID: ${String(failed.length)} claude turn(s) failed\n`);
-    return EXIT_INVALID;
-  } finally {
-    forgetSessions(sessions);
-  }
+  const result = resumeVerdict({
+    off: { planted: { route: 'resume', value: offId }, resumed: offResumed.requests },
+    on: {
+      planted: { route: 'resume', value: onId },
+      turns: [onFirst, onResumed].map(({ requests, decisions }) => ({ requests, decisions })),
+      reply: onResumed.reply,
+    },
+  });
+  process.stdout.write(result.report);
+  const failed = [offFirst, offResumed, onFirst, onResumed].filter(({ code }) => code !== 0);
+  if (failed.length === 0 || result.exitCode === EXIT_LEAK) return result.exitCode;
+  process.stdout.write(`INVALID: ${String(failed.length)} claude turn(s) failed\n`);
+  return EXIT_INVALID;
 }
 
 async function main(): Promise<number> {
@@ -616,6 +610,8 @@ async function main(): Promise<number> {
     }
     return leaked ? EXIT_LEAK : invalid ? EXIT_INVALID : EXIT_PASS;
   } finally {
+    // Before the folder itself goes: its spelling names the project folders to remove.
+    forgetProjects(run);
     if (keep) process.stderr.write(`kept: ${run}\n`);
     else rmSync(run, { recursive: true, force: true });
   }
