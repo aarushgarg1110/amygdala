@@ -1,49 +1,254 @@
-import { describe, test } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, test } from 'vitest';
+import { TokenMap } from '../../src/engine/token-map.ts';
+import { tokenizeText } from '../../src/engine/tokenize.ts';
+import { createMolecules } from '../../src/molecules/molecules.ts';
+import { loadRDKit } from '../../src/molecules/rdkit.ts';
+import { createSmilesDetector, type SmilesOptions } from '../../src/molecules/smiles.ts';
+import { createScrubber, type Decision } from '../../src/scrub.ts';
+import {
+  call,
+  cleanup,
+  KEY,
+  localForwarder,
+  modelRequest,
+  proxyWith,
+  upstream,
+} from '../harness.ts';
+import { counting } from './counting.ts';
+import {
+  ACETAMINOPHEN_SPELLINGS,
+  ASPIRIN,
+  ASPIRIN_SPELLINGS,
+  CAFFEINE,
+  CAFFEINE_SPELLINGS,
+  HYDROXYZINE_PAMOATE,
+  IBUPROFEN,
+  R_IBUPROFEN,
+  S_IBUPROFEN,
+  SODIUM_ASPIRINATE,
+} from './public.ts';
+
+afterEach(cleanup);
+
+const RDKIT = await loadRDKit();
+const ROOT = join(import.meta.dirname, '..', '..');
+const never = () => {
+  throw new Error('the denylist was asked in all mode');
+};
+
+/** A smiles detector over the real RDKit, counted; `all` mode unless `options` says otherwise. */
+function detector(options: Partial<SmilesOptions> = {}) {
+  const { rdkit, counts } = counting(RDKIT);
+  const smiles = createSmilesDetector({
+    name: 'structure',
+    prefix: 'MOL',
+    mode: 'all',
+    molecules: createMolecules(rdkit),
+    listed: never,
+    ...options,
+  });
+  return { smiles, counts };
+}
+
+/** The text of every span the detector finds in `text`. */
+const found = (text: string, options: Partial<SmilesOptions> = {}) =>
+  detector(options)
+    .smiles.find(text)
+    .map((span) => text.slice(span.start, span.end));
+
+const TRANS = 'C/C=C/c1ccc(Cl)cc1';
+const ESCAPED = JSON.stringify({ s: String.raw`C/C=C\c1ccc(Cl)cc1` });
+const SETTINGS: readonly (readonly [string, string, readonly string[]])[] = [
+  ['bare', ASPIRIN, [ASPIRIN]],
+  ['a sentence', `The compound ${ASPIRIN} is potent.`, [ASPIRIN]],
+  ["a sentence's end", `We made ${ASPIRIN}.`, [ASPIRIN]],
+  ['parentheses', `a drug (${ASPIRIN}) was used`, [ASPIRIN]],
+  ['CSV', `id,smiles,ic50\nCUST-0001,${ASPIRIN},12.5`, [ASPIRIN]],
+  ['TSV', `CUST-0001\t${ASPIRIN}\t12.5`, [ASPIRIN]],
+  ['JSON', `{"smiles": "${ASPIRIN}", "n": 1}`, [ASPIRIN]],
+  ['Python', `mol = Chem.MolFromSmiles('${ASPIRIN}')`, [ASPIRIN]],
+  ['a Markdown table row', `| CUST-0001 | ${ASPIRIN} | 12.5 |`, [ASPIRIN]],
+  ['key=value', `smiles=${ASPIRIN}`, [ASPIRIN]],
+  ['key:value', `smiles:${ASPIRIN}`, [ASPIRIN]],
+  ['a raw URL query', `https://x.test/q?smiles=${ASPIRIN}&n=1`, [ASPIRIN]],
+  ['backticks', `run \`${ASPIRIN}\` now`, [ASPIRIN]],
+  ['an HTML cell', `<td>${ASPIRIN}</td>`, [ASPIRIN]],
+  ['a Bash echo piped on', `echo "${ASPIRIN}" | wc -c`, [ASPIRIN]],
+  ['a following comma', `${ASPIRIN}, which binds`, [ASPIRIN]],
+  ['two joined by a semicolon', `${ASPIRIN};${CAFFEINE}`, [ASPIRIN, CAFFEINE]],
+  ['a salt', `the salt ${SODIUM_ASPIRINATE} dissolves`, [SODIUM_ASPIRINATE]],
+  ['/ stereo', TRANS, [TRANS]],
+  ['a JSON-escaped \\', ESCAPED, [String.raw`C/C=C\\c1ccc(Cl)cc1`]],
+  ['a %10 ring', 'C%10CCCCC%10c1ccccc1', ['C%10CCCCC%10c1ccccc1']],
+  ['bracket stereo', 'C[C@@H](N)C(=O)Nc1ccccc1', ['C[C@@H](N)C(=O)Nc1ccccc1']],
+  ['a * atom', 'Cc1ccc(*)cc1C(=O)NC', ['Cc1ccc(*)cc1C(=O)NC']],
+];
+
+/** amygdala's own source and lockfile: ordinary code, prose and hashes, holding no structure. */
+function ordinaryText(): string {
+  const sources = readdirSync(join(ROOT, 'src'), { recursive: true, encoding: 'utf8' })
+    .filter((path) => path.endsWith('.ts'))
+    .map((path) => readFileSync(join(ROOT, 'src', path), 'utf8'));
+  return [...sources, readFileSync(join(ROOT, 'package-lock.json'), 'utf8')].join('\n');
+}
+
+const placeholders = (text: string, map: TokenMap) =>
+  tokenizeText(text, [detector().smiles], map).text.match(/MOL_[a-z2-7]{10}/g) ?? [];
 
 // E1a (#97): the smiles detector. Rows are #97's.
 describe('smiles detector', () => {
-  test.skip.each([
-    'bare',
-    'a sentence',
-    "a sentence's end",
-    'parentheses',
-    'CSV',
-    'TSV',
-    'JSON',
-    'Python',
-    'a Markdown table row',
-    'key=value',
-    'key:value',
-    'a raw URL query',
-    'backticks',
-    'an HTML cell',
-    'a Bash echo piped on',
-    'a following comma',
-    'two joined by a semicolon',
-    'a salt',
-    '/ stereo',
-    'a JSON-escaped \\',
-    'a %10 ring',
-    'bracket stereo',
-    'a * atom',
-  ])('finds the structure, exactly, in %s (1)', () => undefined);
-  test.skip('misses a percent-encoded structure, a documented limit (2)', () => undefined);
-  test.skip.each(['CC', 'CO', 'CCO', 'OCCO', 'SCN', 'ClC', 'CCCCCCC'])(
-    'treats %s as text (3)',
-    () => undefined,
-  );
-  test.skip('treats octane as a structure (3)', () => undefined);
-  test.skip('finds nothing in ordinary text, without calling RDKit (4)', () => undefined);
-  test.skip('gives one placeholder per compound, and separate ones to stereo forms and salts (7)', () =>
-    undefined);
-  test.skip('replaces only listed structures in denylist mode, matching salts and other spellings (8)', () =>
-    undefined);
-  test.skip('matches a listed drug written as a salt whose counterion is larger (8)', () =>
-    undefined);
-  test.skip('passes an unkeyable structure in denylist mode and replaces it in all mode (9)', () =>
-    undefined);
-  test.skip('computes no InChI in all mode (13)', () => undefined);
-  test.skip('finds 2,000 structures in a 2,000-row CSV and none in 1 MB of ordinary text (13)', () =>
-    undefined);
-  test.skip('makes the scrubber block a request when RDKit throws on it (11)', () => undefined);
+  test.each(SETTINGS)('finds the structure, exactly, in %s (1)', (label, text, structures) => {
+    expect(found(text)).toEqual(structures);
+  });
+
+  test('misses a percent-encoded structure, a documented limit (2)', () => {
+    expect(found(`https://x.test/q?smiles=${encodeURIComponent(ASPIRIN)}&n=1`)).toEqual([]);
+  });
+
+  test.each([
+    'CC',
+    'CO',
+    'CCO',
+    'OCCO',
+    'SCN',
+    'ClC',
+    'CCCCCCC',
+    'CCCC.CCCC',
+    '[H]C([H])([H])C([H])([H])[H]',
+  ])('treats %s as text (3)', (text) => {
+    expect(found(text)).toEqual([]);
+  });
+
+  test('claims a run once, with the first reading RDKit can read (1)', () => {
+    // "C=" also looks like a key, but the whole run reads first.
+    expect(found('C=CCCCCCCCC')).toEqual(['C=CCCCCCCCC']);
+  });
+
+  test('treats octane as a structure (3)', () => {
+    expect(found('CCCCCCCC')).toEqual(['CCCCCCCC']);
+  });
+
+  test('finds nothing in ordinary text, without calling RDKit (4)', () => {
+    // Assemble
+    const { smiles, counts } = detector();
+    const text = `${ordinaryText()} C8H10N4O2 BSYNRYMUTXBXSQ-UHFFFAOYSA-N 9f86d081884c7d65 [x] ["Read"]`;
+
+    // Act
+    const spans = smiles.find(text);
+
+    // Assert
+    expect(spans).toEqual([]);
+    expect(counts.getMol).toBe(0);
+  });
+
+  test('gives one placeholder per compound, and separate ones to stereo forms and salts (7)', () => {
+    // Assemble
+    const map = new TokenMap(KEY);
+    const drugs = [ASPIRIN_SPELLINGS, ACETAMINOPHEN_SPELLINGS, CAFFEINE_SPELLINGS];
+
+    // Act
+    const perDrug = drugs.map((spellings) => new Set(placeholders(spellings.join(' and '), map)));
+    const stereo = new Set(placeholders(`${S_IBUPROFEN} vs ${R_IBUPROFEN}`, map));
+    const salt = new Set(placeholders(`${ASPIRIN} vs ${SODIUM_ASPIRINATE}`, map));
+
+    // Assert
+    expect(perDrug.map((set) => set.size)).toEqual([1, 1, 1]);
+    expect(new Set(perDrug.flatMap((set) => [...set])).size).toBe(3);
+    expect([stereo.size, salt.size]).toEqual([2, 2]);
+  });
+
+  test('replaces only listed structures in denylist mode, matching salts and other spellings (8)', () => {
+    // Assemble
+    const listed = (key: string) => key === 'BSYNRYMUTXBXSQ';
+    const texts = [...ASPIRIN_SPELLINGS, SODIUM_ASPIRINATE, CAFFEINE, IBUPROFEN];
+
+    // Act
+    const spans = texts.map((text) => found(text, { mode: 'denylist', listed }));
+
+    // Assert
+    expect(spans).toEqual([...[...ASPIRIN_SPELLINGS, SODIUM_ASPIRINATE].map((t) => [t]), [], []]);
+  });
+
+  test('matches a listed drug written as a salt whose counterion is larger (8)', () => {
+    // Assemble: hydroxyzine is listed; its pamoate's largest fragment is the counterion.
+    const listed = (key: string) => key === 'ZQDWXGKKHFNSQK';
+
+    // Act and assert
+    expect(found(HYDROXYZINE_PAMOATE, { mode: 'denylist', listed })).toEqual([HYDROXYZINE_PAMOATE]);
+  });
+
+  test('passes an unkeyable structure in denylist mode and replaces it in all mode (9)', () => {
+    // Assemble
+    const star = 'Cc1ccc(*)cc1C(=O)NC';
+
+    // Act and assert
+    expect(found(star, { mode: 'denylist', listed: () => true })).toEqual([]);
+    expect(found(star)).toEqual([star]);
+  });
+
+  test('computes no InChI in all mode (13)', () => {
+    // Assemble
+    const { smiles, counts } = detector();
+
+    // Act
+    smiles.find(`${HYDROXYZINE_PAMOATE} ${SODIUM_ASPIRINATE}`);
+
+    // Assert
+    expect(counts.inchi).toBe(0);
+  });
+
+  test('finds 2,000 structures in a 2,000-row CSV and none in 1 MB of ordinary text (13)', () => {
+    // Assemble
+    const { smiles, counts } = detector();
+    const drugs = [ASPIRIN, ACETAMINOPHEN_SPELLINGS[0], CAFFEINE, IBUPROFEN];
+    const csv = Array.from(
+      { length: 2000 },
+      (row, i) => `CUST-${String(i)},${String(drugs[i % 4])},${String(i)}.5`,
+    );
+    let ordinary = ordinaryText();
+    while (ordinary.length < 1024 * 1024) ordinary += ordinary;
+
+    // Act
+    const inCsv = smiles.find(csv.join('\n')).length;
+    const parsesForCsv = counts.getMol;
+    const inOrdinary = smiles.find(ordinary).length;
+
+    // Assert
+    expect([inCsv, parsesForCsv, inOrdinary, counts.getMol - parsesForCsv]).toEqual([
+      2000, 2000, 0, 0,
+    ]);
+  });
+
+  test('makes the scrubber block a request when RDKit throws on it (11)', async () => {
+    // Assemble
+    const up = await upstream((request, response) => response.end('ok'));
+    const decisions: Decision[] = [];
+    const smiles = createSmilesDetector({
+      name: 'structure',
+      prefix: 'MOL',
+      mode: 'all',
+      molecules: createMolecules(counting(RDKIT, { getMol: true }).rdkit),
+      listed: never,
+    });
+    const handler = createScrubber({
+      key: KEY,
+      detectors: [smiles],
+      forward: localForwarder(up.port),
+      report: (decision) => decisions.push(decision),
+    });
+    const proxy = await proxyWith(handler);
+
+    // Act
+    const { reply, body } = await call(proxy.port, { body: modelRequest(ASPIRIN) });
+
+    // Assert
+    expect(reply.statusCode).toBe(400);
+    expect(body.toString()).not.toContain(ASPIRIN);
+    expect(decisions.map((decision) => [decision.action, decision.reason])).toEqual([
+      ['blocked', 'the scan failed'],
+    ]);
+    expect(up.connections()).toBe(0);
+  });
 });
