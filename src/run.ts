@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { resolve } from 'node:path';
 import { AgentError, start, stop, type AgentDeps } from './agent.ts';
+import { AuditError } from './audit.ts';
 import { CertificateError } from './cert-store.ts';
 import { MintError, OpensslMinter } from './certs.ts';
 import { ConfigError, loadConfig } from './config.ts';
@@ -76,6 +77,7 @@ const REFUSALS = [
   KeyError,
   ServeError,
   AgentError,
+  AuditError,
 ];
 
 /**
@@ -177,6 +179,7 @@ async function runServe(options: readonly string[], deps: MainDeps): Promise<Out
       tlsKeys: deps.tlsKeys,
       version: packageVersion(),
       log: deps.log,
+      logRequests: !agent,
       ...(deps.forward === undefined ? {} : { forward: deps.forward }),
     });
   } catch (error) {

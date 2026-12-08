@@ -233,17 +233,23 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
           false,
         );
       }
-      options.report({
-        host: target.host,
-        method: String(request.method),
-        path,
-        action: verdict.action,
-        reason: verdict.reason,
-        hits,
-        images: verdict.images,
-        documents: verdict.documents,
-        thread: verdict.thread,
-      });
+      try {
+        options.report({
+          host: target.host,
+          method: String(request.method),
+          path,
+          action: verdict.action,
+          reason: verdict.reason,
+          hits,
+          images: verdict.images,
+          documents: verdict.documents,
+          thread: verdict.thread,
+        });
+      } catch (error) {
+        // A request that couldn't be recorded must not leave (B4); and an error thrown here would
+        // otherwise go uncaught and take the proxy down.
+        verdict = blocked((error as Error).message, verdict.thread);
+      }
       if (verdict.action !== 'blocked') {
         options.forward(request, response, target, {
           body: verdict.send,
