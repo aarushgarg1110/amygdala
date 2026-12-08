@@ -29,23 +29,42 @@ const FACTORIES: {
 
 const NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-/** Detectors for the config's entries, in order. Throws on the first entry that can't be built. */
-export function buildDetectors(configs: readonly DetectorConfig[]): readonly Detector[] {
+/** The name and prefix every detector entry has, whatever its kind. */
+export interface Identity {
+  readonly name: string;
+  readonly prefix: string;
+}
+
+/** Checks one entry after another: each name and prefix well formed, and none used twice. */
+function identityChecker(): (entry: Identity) => void {
   const names = new Set<string>();
   const prefixes = new Set<string>();
+  return ({ name, prefix }) => {
+    if (!NAME_PATTERN.test(name)) {
+      throw new Error('detector name must be lowercase letters, digits and hyphens');
+    }
+    assertPrefix(prefix);
+    if (names.has(name)) throw new Error(`duplicate detector name "${name}"`);
+    if (prefixes.has(prefix)) throw new Error(`duplicate prefix "${prefix}"`);
+    names.add(name);
+    prefixes.add(prefix);
+  };
+}
+
+/** Throws on the first entry whose name or prefix is malformed or already used. */
+export function checkIdentities(entries: readonly Identity[]): void {
+  entries.forEach(identityChecker());
+}
+
+/** Detectors for the config's entries, in order. Throws on the first entry that can't be built. */
+export function buildDetectors(configs: readonly DetectorConfig[]): readonly Detector[] {
+  const check = identityChecker();
   return configs.map((config) => {
     // Config comes from a file, so its kind is checked at run time, not just by the types.
     if (!Object.hasOwn(FACTORIES, config.kind)) {
       throw new Error(`unknown detector kind "${config.kind}"`);
     }
-    if (!NAME_PATTERN.test(config.name)) {
-      throw new Error('detector name must be lowercase letters, digits and hyphens');
-    }
-    assertPrefix(config.prefix);
-    if (names.has(config.name)) throw new Error(`duplicate detector name "${config.name}"`);
-    if (prefixes.has(config.prefix)) throw new Error(`duplicate prefix "${config.prefix}"`);
-    names.add(config.name);
-    prefixes.add(config.prefix);
+    check(config);
     return FACTORIES[config.kind](config);
   });
 }

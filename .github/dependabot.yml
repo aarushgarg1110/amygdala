@@ -21,6 +21,14 @@ updates:
       # APIs Node 24 doesn't have, and CI can't notice that (#6 passed anyway).
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']
+  - package-ecosystem: npm
+    directory: /molecules
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore(deps)
   - package-ecosystem: github-actions
     directory: /
     schedule:

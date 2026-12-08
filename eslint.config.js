@@ -36,6 +36,16 @@ export default defineConfig(
         },
         // Wire formats (JSON keys such as content_block_delta) keep their own names.
         { selector: ['objectLiteralProperty', 'typeProperty'], format: null },
+        // RDKit.js's own method names, where amygdala types or wraps them (src/molecules/rdkit.ts).
+        {
+          selector: ['objectLiteralMethod', 'typeMethod'],
+          filter: {
+            regex:
+              '^(get_mol|get_smiles|get_inchi|get_inchikey_for_inchi|get_num_atoms|get_frags|at_end|enable_logging|disable_logging)$',
+            match: true,
+          },
+          format: null,
+        },
         { selector: 'import', format: null },
       ],
     },

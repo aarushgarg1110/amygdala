@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { loadCertificates } from './cert-store.ts';
 import { loadConfig } from './config.ts';
 import type { SecretStore } from './keychain.ts';
+import { prepareSmiles } from './molecules/prepare.ts';
+import type { RDKitModule } from './molecules/rdkit.ts';
 import type { Run } from './process.ts';
 import { portFree, queryStatus } from './serve.ts';
 
@@ -41,6 +43,8 @@ export interface AgentDeps {
   readonly tlsKeys: SecretStore;
   readonly timeoutMs?: number;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** Loads RDKit for a smiles detector: the molecules folder unless a test says otherwise. */
+  readonly loadRDKit?: () => Promise<RDKitModule>;
 }
 
 export const agentLabel = (dir: string) =>
@@ -98,6 +102,8 @@ function logTail(file: string): string {
 async function preflight(dir: string, deps: AgentDeps): Promise<void> {
   const config = loadConfig(dir);
   loadCertificates(dir, deps.tlsKeys);
+  // A missing RDKit or an empty denylist is said here, not after a wait for the agent.
+  if (config.smiles !== undefined) await prepareSmiles(dir, config.smiles, deps.loadRDKit);
   if (!deps.store.has(dir)) throw new AgentError(`no key for ${dir}: run \`amygdala init\``);
   const running = await queryStatus(dir);
   if (running !== undefined) {
