@@ -1,13 +1,21 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { CA_FILE } from '../src/cert-store.ts';
 import { CONFIG_FILE, DEFAULT_BEDROCK, type BedrockChoice } from '../src/config.ts';
 import { main } from '../src/run.ts';
-import { CLAUDE_SETTINGS, shellFunction } from '../src/shell.ts';
-import { CLEANUP, cleanup, CONFIG, dataFolder, mainDeps } from './harness.ts';
+import { CLAUDE_SETTINGS, refusingFunction, setupLine, shellFunction } from '../src/shell.ts';
+import { CLEANUP, cleanup, CONFIG, dataFolder, mainDeps, type Folder } from './harness.ts';
 
 afterEach(cleanup);
 
@@ -65,10 +73,11 @@ process.exit(process.argv[2] === 'status' ? code : 9);
     script: string,
     args: readonly string[] = [],
     env: Record<string, string> = {},
+    prelude = fn,
   ) => {
     const result = spawnSync(
       shell,
-      [...(SHELL_ARGS[shell] ?? []), `${fn}\n${script}`, shell, ...args],
+      [...(SHELL_ARGS[shell] ?? []), `${prelude}\n${script}`, shell, ...args],
       {
         encoding: 'utf8',
         env: { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: root, ...env },
@@ -81,6 +90,8 @@ process.exit(process.argv[2] === 'status' ? code : 9);
     return { status: result.status, stderr: result.stderr, seen };
   };
   return {
+    root,
+    bin,
     dir,
     fn,
     run,
@@ -268,23 +279,132 @@ describe.each(['zsh', 'bash'])('Bedrock in the claude function in %s', (shell) =
 });
 
 // #78: a broken setup leaves a claude that refuses, never the plain program. Rows are #78's.
-describe.each(['zsh', 'bash'])('a failed shell-init in %s', () => {
-  test.skip.each(['a missing data folder', 'a missing config', 'invalid TOML', 'a bad value'])(
-    'prints a claude that refuses with the reason, for %s, and still exits 1 (1)',
-    () => undefined,
+const failed = (reason: string) =>
+  `amygdala shell-init failed, so claude is off (command claude runs unprotected): ${reason}\n`;
+const FALLBACK =
+  "amygdala didn't run when this shell started, so claude is off (command claude runs unprotected)\n";
+const BROKEN: { name: string; breakIt: (folder: Folder) => Folder }[] = [
+  {
+    name: 'a missing data folder',
+    breakIt: (folder) => ({ ...folder, dir: join(folder.dir, 'x') }),
+  },
+  {
+    name: 'a missing config',
+    breakIt: (folder) => {
+      rmSync(join(folder.dir, CONFIG_FILE));
+      return folder;
+    },
+  },
+  {
+    name: 'invalid TOML',
+    breakIt: (folder) => {
+      writeFileSync(join(folder.dir, CONFIG_FILE), 'port = [');
+      return folder;
+    },
+  },
+  {
+    name: 'a bad value',
+    breakIt: (folder) => {
+      writeFileSync(
+        join(folder.dir, CONFIG_FILE),
+        `${CONFIG(folder.port)}[claude]\nbedrock = "yes"\n`,
+      );
+      return folder;
+    },
+  },
+];
+
+describe.each(['zsh', 'bash'])('a failed shell-init in %s', (shell) => {
+  test.each(BROKEN)(
+    'prints a claude that refuses with the reason, for $name, and still exits 1 (1)',
+    async ({ breakIt }) => {
+      // Arrange
+      const folder = breakIt(await dataFolder());
+      const { run } = workspace();
+
+      // Act: what eval would define, then claude.
+      const outcome = await main(['shell-init', shell], mainDeps(folder));
+      const used = run(shell, 'claude x', [], {}, outcome.stdout);
+
+      // Assert
+      const reason = outcome.stderr.replace(/^amygdala shell-init: /, '').replace(/\n$/, '');
+      expect([outcome.exitCode, outcome.stderr]).toEqual([1, `amygdala shell-init: ${reason}\n`]);
+      expect([used.status, used.stderr, used.seen]).toEqual([1, failed(reason), undefined]);
+    },
   );
-  test.skip('prints a reason with quotes, $(...) and backticks literally, running nothing (5)', () =>
-    undefined);
+
+  test('prints a reason with quotes, $(...) and backticks literally, running nothing (5)', async () => {
+    // Arrange: a data folder whose name would run commands if it were pasted in unquoted.
+    const folder = await dataFolder();
+    const { root, run } = workspace();
+    const marker = join(root, 'ran');
+    const dir = join(root, `it's "q" $(touch ${marker}) \`touch ${marker}\``);
+
+    // Act
+    const outcome = await main(['shell-init', shell], mainDeps({ ...folder, dir }));
+    const used = run(shell, 'claude x', [], {}, outcome.stdout);
+
+    // Assert
+    expect(used.status).toBe(1);
+    expect(used.stderr).toContain(dir);
+    expect(existsSync(marker)).toBe(false);
+  });
 });
 
-describe.each(['zsh', 'bash'])('the setup line in %s', () => {
-  test.skip.each([
-    'working: the protected function',
-    'failing on a broken config: the refusal with its reason',
-    'not on PATH: the fallback',
-    'crashing with no output: the fallback',
-    'given a usage error: the fallback',
-  ])('with amygdala %s (4)', () => undefined);
+/** An amygdala on PATH that behaves as `mode` says, for the setup line to run. */
+function fakeAmygdala(bin: string, mode: string, protectedFunction: string) {
+  const scripts: Record<string, string> = {
+    working: `cat <<'AMYG_EOF'\n${protectedFunction}AMYG_EOF\n`,
+    broken: `cat <<'AMYG_EOF'\n${refusingFunction('a broken config')}AMYG_EOF\necho 'amygdala shell-init: a broken config' >&2\nexit 1\n`,
+    crashing: "echo 'TypeError: boom' >&2\nexit 1\n",
+    'given a usage error': "echo 'amygdala shell-init: name a shell' >&2\nexit 2\n",
+  };
+  const script = scripts[mode];
+  if (script === undefined) return;
+  writeFileSync(join(bin, 'amygdala'), `#!/bin/sh\n${script}`);
+  chmodSync(join(bin, 'amygdala'), 0o755);
+}
+
+describe.each(['zsh', 'bash'])('the setup line in %s', (shell) => {
+  test.each([
+    { mode: 'working', claude: 'protected' },
+    { mode: 'broken', claude: 'refused with its reason' },
+    { mode: 'missing', claude: 'refused by the fallback' },
+    { mode: 'crashing', claude: 'refused by the fallback' },
+    { mode: 'given a usage error', claude: 'refused by the fallback' },
+  ])('with amygdala $mode, claude is $claude (4)', ({ mode }) => {
+    // Arrange: only this test's amygdala, the fake claude and node on PATH.
+    const { root, bin, fn, run } = workspace();
+    const amygdalaBin = join(root, 'amygdala-bin');
+    const nodeBin = join(root, 'node-bin');
+    mkdirSync(amygdalaBin);
+    mkdirSync(nodeBin);
+    symlinkSync(process.execPath, join(nodeBin, 'node'));
+    fakeAmygdala(amygdalaBin, mode, fn);
+
+    // Act
+    const used = run(
+      shell,
+      'claude x',
+      [],
+      { PATH: `${amygdalaBin}:${bin}:${nodeBin}:/usr/bin:/bin` },
+      setupLine(shell),
+    );
+
+    // Assert
+    if (mode === 'working') {
+      expect([used.status, used.stderr, used.seen?.args]).toEqual([
+        0,
+        '',
+        ['--settings', SETTINGS, 'x'],
+      ]);
+    } else {
+      expect([used.status, used.seen]).toEqual([1, undefined]);
+      expect(used.stderr.endsWith(mode === 'broken' ? failed('a broken config') : FALLBACK)).toBe(
+        true,
+      );
+    }
+  });
 });
 
 describe('amygdala shell-init', () => {
@@ -313,8 +433,9 @@ describe('amygdala shell-init', () => {
     async (args, code, message) => {
       const folder = await dataFolder();
       const outcome = await main(['shell-init', ...args], mainDeps(folder));
-      expect([outcome.exitCode, outcome.stderr]).toEqual([
+      expect([outcome.exitCode, outcome.stdout, outcome.stderr]).toEqual([
         code,
+        '',
         expect.stringMatching(message) as unknown,
       ]);
     },
@@ -336,7 +457,14 @@ describe('amygdala shell-init', () => {
     expect(outcome.stdout).not.toContain(not);
   });
 
-  test.skip('shows the setup line in --help and in the "name a shell" error (6)', () => undefined);
+  test('shows the setup line in --help and in the "name a shell" error (6)', async () => {
+    const folder = await dataFolder();
+    const help = await main(['--help'], mainDeps(folder));
+    const unnamed = await main(['shell-init'], mainDeps(folder));
+    expect(help.stdout).toContain(setupLine('zsh'));
+    expect(unnamed.stdout).toBe('');
+    expect(unnamed.stderr).toContain(setupLine('zsh'));
+  });
 
   test('should report a data folder without a config', async () => {
     const folder = await dataFolder();
