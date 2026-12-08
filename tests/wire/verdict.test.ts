@@ -325,3 +325,15 @@ describe('control by place', () => {
     );
   });
 });
+
+// A8 (#92): the resume scenario's verdict. Rows are the issue's.
+describe('the resume verdict', () => {
+  test.skip('passes when the resume resent the ID, the reply holds it and nothing leaked', () =>
+    undefined);
+  test.skip('is invalid when the resume did not resend the ID in user text (1)', () => undefined);
+  test.skip('reports NOT RESTORED, naming the placeholder, when the reply holds one (2)', () =>
+    undefined);
+  test.skip('fails on a leak in either on-run turn, ahead of everything else (3)', () => undefined);
+  test.skip('is invalid when a proxy start sent more or fewer than its recorder saw (4)', () =>
+    undefined);
+});
