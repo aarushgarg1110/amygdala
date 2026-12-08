@@ -26,6 +26,25 @@ export function restoringRelay(map: TokenMap, trust?: TrustOptions): Relay {
   };
 }
 
+/** A reply stream restored chunk by chunk: the text to send for each chunk, then what was held. */
+export interface ChunkRestorer {
+  push(chunk: Buffer): string;
+  end(): string;
+}
+
+/** The decoder, parser and restorer a streamed reply goes through, in that order. */
+export function restoringChunks(map: TokenMap, trust?: TrustOptions): ChunkRestorer {
+  // A UTF-8 character can arrive split across chunks; the decoder keeps its first bytes back.
+  const decoder = new StringDecoder('utf8');
+  const parser = new StreamParser();
+  const restorer = new StreamRestorer(map, trust);
+  const restored = (events: StreamEvent[]) => events.map((event) => restorer.push(event)).join('');
+  return {
+    push: (chunk) => restored(parser.push(decoder.write(chunk))),
+    end: () => restored([...parser.push(decoder.end()), ...parser.end()]) + restorer.end(),
+  };
+}
+
 const streamed =
   (map: TokenMap, trust: TrustOptions | undefined): Relay =>
   (reply, response) => {
@@ -33,18 +52,13 @@ const streamed =
     // Restored text changes the length, so the stream goes out chunked.
     delete headers['content-length'];
     response.writeHead(reply.statusCode, headers);
-    // A UTF-8 character can arrive split across chunks; the decoder keeps its first bytes back.
-    const decoder = new StringDecoder('utf8');
-    const parser = new StreamParser();
-    const restorer = new StreamRestorer(map, trust);
-    const restored = (events: StreamEvent[]) =>
-      events.map((event) => restorer.push(event)).join('');
+    const chunks = restoringChunks(map, trust);
     const restore = new Transform({
       transform(chunk: Buffer, encoding, done) {
-        done(null, restored(parser.push(decoder.write(chunk))));
+        done(null, chunks.push(chunk));
       },
       flush(done) {
-        done(null, restored([...parser.push(decoder.end()), ...parser.end()]) + restorer.end());
+        done(null, chunks.end());
       },
     });
     pipeline(reply, restore, response, () => undefined);
