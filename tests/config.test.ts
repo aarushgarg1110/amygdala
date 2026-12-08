@@ -278,6 +278,17 @@ describe('parseConfig: proxy port', () => {
   });
 });
 
+// #76. Rows are #76's.
+describe('parseConfig: what claude does with Bedrock', () => {
+  test.skip('defaults to without-amygdala, as the default file says (9)', () => undefined);
+  test.skip.each(['without-amygdala', 'refuse'])('accepts bedrock = "%s"', () => undefined);
+  test.skip.each(['"yes"', '1', 'true'])(
+    'refuses bedrock = %s, naming the key and both choices (8)',
+    () => undefined,
+  );
+  test.skip('refuses an unknown key under [claude] (8)', () => undefined);
+});
+
 describe('loadConfig', () => {
   const dirs: string[] = [];
   const tempDir = () => {

@@ -164,6 +164,28 @@ describe.each(['zsh', 'bash'])('the claude shell function in %s', (shell) => {
   });
 });
 
+// #76: Bedrock steps aside by default, or refuses when the config says so. Rows are #76's.
+describe.each(['zsh', 'bash'])('Bedrock in the claude function in %s', () => {
+  test.skip.each(['1', 'true', 'TRUE'])(
+    'steps aside with a note when Bedrock is %s, running claude as command claude would (1, 2)',
+    () => undefined,
+  );
+  test.skip('refuses when the config says refuse, never running claude (3)', () => undefined);
+  test.skip('steps aside even with amygdala stopped (4)', () => undefined);
+  test.skip.each(['', '0', 'false', 'FALSE'])(
+    'takes the protected path when Bedrock is "%s", under either setting (5)',
+    () => undefined,
+  );
+  test.skip.each(['yes', 'on', '2'])(
+    'refuses Bedrock "%s" as unclear, under either setting (6)',
+    () => undefined,
+  );
+  test.skip.each(['CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_BASE_URL'])(
+    'refuses %s, alone or with Bedrock on, under either setting (7)',
+    () => undefined,
+  );
+});
+
 describe('amygdala shell-init', () => {
   test('should print a function with the data folder baked in', async () => {
     const folder = await dataFolder();
@@ -196,6 +218,8 @@ describe('amygdala shell-init', () => {
       ]);
     },
   );
+
+  test.skip('bakes in a config set to refuse Bedrock (9)', () => undefined);
 
   test('should report a data folder without a config', async () => {
     const folder = await dataFolder();
