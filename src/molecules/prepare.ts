@@ -1,6 +1,6 @@
 import type { Detector } from '../engine/detector.ts';
-import { denylistDigest, readDenylist } from './denylist.ts';
-import { createMolecules } from './molecules.ts';
+import { checkKey, denylistDigest, readDenylist, type Denylist } from './denylist.ts';
+import { createMolecules, type Molecules } from './molecules.ts';
 import { loadRDKit, MoleculesMissingError, type RDKitModule } from './rdkit.ts';
 import { createSmilesDetector, type SmilesConfig, type SmilesMode } from './smiles.ts';
 
@@ -17,21 +17,16 @@ export interface PreparedSmiles {
   readonly mode: SmilesMode;
   /** Digests on the denylist; 0 in `all` mode, which reads none. */
   readonly entries: number;
+  /** Throws if a list was made with another key. */
   detector(key: Uint8Array): Detector;
 }
 
-/**
- * RDKit and the denylist for `config`, loaded and checked before the key is read, so a start that
- * can't succeed never shows the password dialog (4.2).
- */
-export async function prepareSmiles(
-  dir: string,
-  config: SmilesConfig,
+/** RDKit behind the Molecules adapter, or a SmilesError saying what to do. */
+export async function loadMolecules(
   load: () => Promise<RDKitModule> = loadRDKit,
-): Promise<PreparedSmiles> {
-  let rdkit: RDKitModule;
+): Promise<Molecules> {
   try {
-    rdkit = await load();
+    return createMolecules(await load());
   } catch (error) {
     if (error instanceof MoleculesMissingError) {
       throw new SmilesError('the smiles detector needs RDKit: run npm run add-molecules', {
@@ -41,22 +36,36 @@ export async function prepareSmiles(
     const reason = (error as NodeJS.ErrnoException).code ?? (error as Error).name;
     throw new SmilesError(`RDKit failed to load (${reason})`, { cause: error });
   }
-  const digests = config.mode === 'denylist' ? readDenylist(dir) : new Set<string>();
+}
+
+/**
+ * RDKit and the denylist for `config`, loaded and checked before the key is read, so a start that
+ * can't succeed never shows the password dialog (4.2).
+ */
+export async function prepareSmiles(
+  dir: string,
+  config: SmilesConfig,
+  load?: () => Promise<RDKitModule>,
+): Promise<PreparedSmiles> {
+  const molecules = await loadMolecules(load);
+  const denylist: Denylist =
+    config.mode === 'denylist' ? readDenylist(dir, config.name) : { lists: [], digests: new Set() };
   // A denylist protecting nothing would give false confidence (decision 39, as decision 32).
-  if (config.mode === 'denylist' && digests.size === 0) {
+  if (config.mode === 'denylist' && denylist.digests.size === 0) {
     throw new SmilesError('no structures on the denylist: amygdala denylist add <file>');
   }
-  const molecules = createMolecules(rdkit);
   return {
     mode: config.mode,
-    entries: digests.size,
-    detector: (key) =>
-      createSmilesDetector({
+    entries: denylist.digests.size,
+    detector: (key) => {
+      checkKey(denylist, key);
+      return createSmilesDetector({
         name: config.name,
         prefix: config.prefix,
         mode: config.mode,
         molecules,
-        listed: (block) => digests.has(denylistDigest(key, block)),
-      }),
+        listed: (block) => denylist.digests.has(denylistDigest(key, block)),
+      });
+    },
   };
 }

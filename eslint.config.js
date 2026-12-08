@@ -41,7 +41,7 @@ export default defineConfig(
           selector: ['objectLiteralMethod', 'typeMethod'],
           filter: {
             regex:
-              '^(get_mol|get_smiles|get_inchi|get_inchikey_for_inchi|get_num_atoms|get_frags|at_end|enable_logging|disable_logging)$',
+              '^(get_mol|get_smiles|get_inchi|get_inchikey_for_inchi|get_num_atoms|get_frags|get_molblock|get_v3Kmolblock|at_end|enable_logging|disable_logging)$',
             match: true,
           },
           format: null,
