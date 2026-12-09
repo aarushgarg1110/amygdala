@@ -1,7 +1,8 @@
 {
   "name": "@aarushgarg1110/amygdala",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "description": "Keep confidential strings out of what Claude Code sends to Anthropic: a local proxy that swaps them for placeholders and restores them in the reply.",
   "type": "module",
   "engines": {
@@ -11,7 +12,8 @@
     "amygdala": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
