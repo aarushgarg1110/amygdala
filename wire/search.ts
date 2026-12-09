@@ -28,6 +28,8 @@ export interface Planted {
   readonly place?: RegExp;
   /** Sent only when Claude Code resends the whole conversation, never in thread mode. */
   readonly fullHistoryOnly?: boolean;
+  /** The on-run must show a placeholder at `place` too, proof the route happened there (#120). */
+  readonly placeholderInOnRun?: boolean;
 }
 
 /** A planted value found in a request: the first form that matched, and where. */
@@ -225,6 +227,20 @@ function matches(text: Buffer, searched: Searched): { planted: Planted; form: st
   return searched.flatMap(({ planted, needles }) => {
     const match = needles.find((needle) => (needle.anyCase ? lower : text).includes(needle.bytes));
     return match === undefined ? [] : [{ planted, form: match.form }];
+  });
+}
+
+/** What a placeholder looks like (prefix, "_", lower-case base32), defined here, not by amygdala. */
+export const PLACEHOLDER_SHAPE = /\b[A-Z][A-Z0-9]*_[a-z2-7]{6,}\b/;
+
+/** Whether a part of a messages request named like `place` holds a placeholder (#120). */
+export function placeholderAt(requests: readonly Recorded[], place: RegExp): boolean {
+  return requests.some((request) => {
+    const result = decoded(request);
+    const body = 'body' in result ? result.body : request.body;
+    return (messageParts(body, request) ?? []).some(
+      ([where, text]) => place.test(where) && PLACEHOLDER_SHAPE.test(text.toString('utf8')),
+    );
   });
 }
 

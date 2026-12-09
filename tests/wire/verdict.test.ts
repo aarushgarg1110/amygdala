@@ -452,3 +452,96 @@ describe('the resume verdict', () => {
     );
   });
 });
+
+// D3 (#120): judging two-turn runs. Rows are #120's.
+describe('verdict on two-turn runs', () => {
+  const HISTORY_OFF = {
+    route: 'history',
+    value: 'CUST-271828182',
+    place: /assistant text/,
+    placeholderInOnRun: true,
+  };
+  const WRITE_OFF = {
+    route: 'write',
+    value: 'CUST-314159265',
+    place: /tool_use\(Write\)/,
+    fullHistoryOnly: true,
+  };
+  const HISTORY_ON = { ...HISTORY_OFF, value: 'CUST-173205080' };
+  const WRITE_ON = { ...WRITE_OFF, value: 'CUST-141421356' };
+  const model = (n: number, messages: object[]) =>
+    sent(n, JSON.stringify({ thread: { id: 'th_1' }, messages }));
+  const user = (text: string) => ({ role: 'user', content: [{ type: 'text', text }] });
+  const assistant = (text: string) => ({ role: 'assistant', content: [{ type: 'text', text }] });
+  // Thread-mode runs whose turn 2 resent turn 1's reply (A8), with amygdala's placeholder on-run.
+  const OFF = [model(1, [user('write it')]), model(2, [user('go'), assistant(HISTORY_OFF.value)])];
+  const ON = [model(1, [user('write it')]), model(2, [user('go'), assistant('CUST_abcdefghijkl')])];
+  const REPLY = `${HISTORY_ON.value}\n${WRITE_ON.value}`;
+  const runs = (on: Partial<Evidence['on']> = {}, off: Recorded[] = OFF) =>
+    verdict({
+      off: { planted: [HISTORY_OFF, WRITE_OFF], requests: off },
+      on: {
+        planted: [HISTORY_ON, WRITE_ON],
+        requests: ON,
+        reply: REPLY,
+        decisions: { tokenized: 2, forwarded: 0, blocked: 0 },
+        ...on,
+      },
+      tunneled: [],
+    });
+
+  test('expects history at assistant text in thread mode too, and write only in full-history (3, 4)', () => {
+    // Act
+    const passed = runs();
+    const unsent = runs({}, [model(1, [user('write it')]), model(2, [user('go')])]);
+
+    // Assert
+    expect(passed.exitCode).toBe(EXIT_PASS);
+    expect(passed.report).toContain('history  found');
+    expect(passed.report).toContain('write    not sent again (thread mode)');
+    expect(unsent.exitCode).toBe(EXIT_INVALID);
+    expect(unsent.report).toContain('the off-run never carried CUST-271828182 (history)');
+  });
+
+  test("treats the on-run's history route as happened only with a placeholder at assistant text (5)", () => {
+    // Act: the placeholder only in the user's text, never in Claude's resent reply.
+    const { exitCode, report } = runs({
+      requests: [model(1, [user('write CUST_abcdefghijkl')]), model(2, [user('go')])],
+    });
+
+    // Assert
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report).toContain(
+      'the on-run never carried a placeholder at assistant text (history), so that route never happened there',
+    );
+  });
+
+  test("judges every turn's replies together and notes a repair turn (7)", () => {
+    // Act: turn 1's reply held history; the repair turn's reply held write.
+    const { exitCode, report } = runs({
+      reply: `turn 1: ${HISTORY_ON.value}\nturn 2: nothing\nrepair: step 7: ${WRITE_ON.value}`,
+      repairs: 1,
+    });
+
+    // Assert
+    expect(exitCode).toBe(EXIT_PASS);
+    expect(report).toContain("the on-run's answer needed 1 repair turn(s)\n");
+  });
+
+  test('names the values still missing after the repair turn as INVALID (7)', () => {
+    const { exitCode, report } = runs({ reply: HISTORY_ON.value, repairs: 1 });
+    expect(exitCode).toBe(EXIT_INVALID);
+    expect(report).toContain(
+      "Claude's on-run reply lacks CUST-141421356 (write) even after 1 repair turn(s), so that route never happened",
+    );
+  });
+
+  test('reports a LEAK whatever the replies hold (8)', () => {
+    const { exitCode } = runs({
+      requests: [...ON, model(3, [user(`leaked ${WRITE_ON.value}`)])],
+      decisions: { tokenized: 2, forwarded: 1, blocked: 0 },
+      repairs: 1,
+    });
+    expect(exitCode).toBe(EXIT_LEAK);
+  });
+});
