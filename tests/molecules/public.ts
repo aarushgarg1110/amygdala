@@ -52,3 +52,37 @@ export const APART: readonly (readonly [string, string, string])[] = [
   ['acetylacetone keto/enol', 'CC(=O)CC(C)=O', 'CC(O)=CC(C)=O'],
   ['phenol, its dienone', 'Oc1ccccc1', 'O=C1C=CC=CC1'],
 ];
+
+/** Common counterions as PubChem gives them (12-08): name, SMILES, InChIKey first block. */
+export const COUNTERION_SMILES: readonly (readonly [string, string, string])[] = [
+  [
+    'pamoic acid',
+    'C1=CC=C2C(=C1)C=C(C(=C2CC3=C(C(=CC4=CC=CC=C43)C(=O)O)O)O)C(=O)O',
+    'WLJNZVDCPSBLRP',
+  ],
+  ['p-toluenesulfonic acid', 'CC1=CC=C(C=C1)S(=O)(=O)O', 'JOXIMZWYDAKGHI'],
+  ['benzenesulfonic acid', 'C1=CC=C(C=C1)S(=O)(=O)O', 'SRSXLGNVWSONIS'],
+  ['maleic acid', 'C(=C\\C(=O)O)\\C(=O)O', 'VZCYOOQTPOCHFL'],
+  ['fumaric acid', 'C(=C/C(=O)O)\\C(=O)O', 'VZCYOOQTPOCHFL'],
+  ['tartaric acid', '[C@@H]([C@H](C(=O)O)O)(C(=O)O)O', 'FEWJPZIEWOKRBE'],
+  ['citric acid', 'C(C(=O)O)C(CC(=O)O)(C(=O)O)O', 'KRKNYBCHXYNGOX'],
+  ['succinic acid', 'C(CC(=O)O)C(=O)O', 'KDYFGRWQOYBRFD'],
+  ['benzoic acid', 'C1=CC=C(C=C1)C(=O)O', 'WPYMKLBDIGXBTP'],
+  ['malic acid', 'C(C(C(=O)O)O)C(=O)O', 'BJEPYKJPYRNKOW'],
+  ['2-naphthalenesulfonic acid', 'C1=CC=C2C=C(C=CC2=C1)S(=O)(=O)O', 'KVBGVZZKJNLNJU'],
+  ['1,2-ethanedisulfonic acid', 'C(CS(=O)(=O)O)S(=O)(=O)O', 'AFAXGSQYZLGZPG'],
+  ['camphorsulfonic acid', 'CC1([C@@H]2CC[C@]1(C(=O)C2)CS(=O)(=O)O)C', 'MIOPJNTWMNEORI'],
+  ['tromethamine', 'C(C(CO)(CO)N)O', 'LENZDBCJOHFCAS'],
+  ['meglumine', 'CNC[C@@H]([C@H]([C@@H]([C@@H](CO)O)O)O)O', 'MBBZMMPHUWSWHV'],
+  ['salicylic acid', 'C1=CC=C(C(=C1)C(=O)O)O', 'YGSDEFSMJLZEOE'],
+  ['1-hydroxy-2-naphthoic acid', 'C1=CC=C2C(=C1)C=CC(=C2O)C(=O)O', 'SJJCQDRGABAVBB'],
+  ['hippuric acid', 'C1=CC=C(C=C1)C(=O)NCC(=O)O', 'QIAFMBKCNZACKA'],
+  ['gluconic acid', 'C([C@H]([C@H]([C@@H]([C@H](C(=O)O)O)O)O)O)O', 'RGHNJXZEOKUKBD'],
+  ['lysine', 'C(CCN)C[C@@H](C(=O)O)N', 'KDXKERNSBIXSRK'],
+  ['arginine', 'C(C[C@@H](C(=O)O)N)CN=C(N)N', 'ODKSFYDXXFIFQN'],
+  ['stearic acid', 'CCCCCCCCCCCCCCCCCC(=O)O', 'QIQXTHQIDYTFRH'],
+  ['palmitic acid', 'CCCCCCCCCCCCCCCC(=O)O', 'IPCSVZSSVZVIGE'],
+  ['oleic acid', 'CCCCCCCC/C=C\\CCCCCCCC(=O)O', 'ZQPPMHVWECSIRJ'],
+  ['benzathine', 'C1=CC=C(C=C1)CNCCNCC2=CC=CC=C2', 'JUHORIMYRDESRB'],
+  ['adipic acid', 'C(CCC(=O)O)CC(=O)O', 'WNLRTRBMVRJNCN'],
+];

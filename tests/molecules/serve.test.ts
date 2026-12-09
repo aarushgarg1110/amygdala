@@ -6,7 +6,7 @@ import { start } from '../../src/agent.ts';
 import { CA_FILE } from '../../src/cert-store.ts';
 import { CONFIG_FILE } from '../../src/config.ts';
 import { loadKey } from '../../src/key.ts';
-import { DENYLIST_DIR, denylistDigest } from '../../src/molecules/denylist.ts';
+import { DENYLIST_DIR, writeList } from '../../src/molecules/denylist.ts';
 import { loadRDKit, type RDKitModule } from '../../src/molecules/rdkit.ts';
 import { formatStatus } from '../../src/run.ts';
 import { queryStatus, serve } from '../../src/serve.ts';
@@ -38,11 +38,11 @@ function withSmiles(folder: Folder, mode?: string, blocks?: readonly string[]) {
     // The digests need the folder's key; that read is taken back out of the count.
     const key = loadKey(folder.dir, folder.store);
     folder.store.calls.length = 0;
-    mkdirSync(join(folder.dir, DENYLIST_DIR), { recursive: true });
-    appendFileSync(
-      join(folder.dir, DENYLIST_DIR, 'test.hmac'),
-      blocks.map((block) => `${denylistDigest(key, block)}\n`).join(''),
-    );
+    mkdirSync(join(folder.dir, DENYLIST_DIR, 'structure'), { recursive: true });
+    if (blocks.length > 0) {
+      const list = { key, blocks: new Set(blocks), rows: blocks.length };
+      writeList(folder.dir, 'structure', 'test', list, new Date());
+    }
   }
   return folder;
 }
@@ -163,6 +163,26 @@ describe('serve with a smiles detector', () => {
     expect(sent[2]).toContain(CAFFEINE);
     expect(sent[2]).not.toMatch(/MOL_/);
     expect((await queryStatus(folder.dir))?.hits['smiles:structure']).toBeGreaterThan(0);
+  });
+
+  test('refuses to start with a list made with another key, naming it (#105, 9)', async () => {
+    // Assemble
+    const folder = withSmiles(await dataFolder(), 'denylist');
+    const other = Uint8Array.from(Array(32).keys(), (i) => 255 - i);
+    writeList(
+      folder.dir,
+      'structure',
+      'old',
+      { key: other, blocks: new Set([ASPIRIN_KEY]), rows: 1 },
+      new Date(),
+    );
+    const file = join(folder.dir, DENYLIST_DIR, 'structure', 'old.hmac');
+
+    // Act and assert
+    await expect(started(folder)).rejects.toThrow(
+      `${file} was made with another key: import it again`,
+    );
+    expect([await listening(folder.port), existsSync(folder.socket)]).toEqual([false, false]);
   });
 
   test('starts in all mode without a denylist (9)', async () => {

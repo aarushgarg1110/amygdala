@@ -316,5 +316,6 @@ export function mainDeps(
     ...(local ? { forward: folder.deps.forward } : {}),
     onSignals,
     launch,
+    readStdin: () => Promise.resolve(''),
   };
 }
