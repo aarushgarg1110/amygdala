@@ -481,3 +481,16 @@ describe('denylist add, list and remove', () => {
 });
 
 type Run = (...args: string[]) => ReturnType<typeof main>;
+
+// E7 (#126): add to an existing list by default; --replace swaps it. Rows are #126's.
+describe('denylist add appends by default', () => {
+  test.todo('adds keys to an existing list and removes none (1)');
+  test.todo('rewrites nothing when the rows are already listed (2)');
+  test.todo('swaps the whole list with --replace and reports what went (3)');
+  test.todo('creates a list that does not exist (4)');
+  test.todo('refuses to add to a list made with another key, pointing at --replace (5)');
+  test.todo(
+    'keeps the list for empty input, and refuses empty input with --replace or no list (6)',
+  );
+  test.todo('documents append as the default and --replace in --help (9)');
+});

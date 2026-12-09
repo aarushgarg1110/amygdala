@@ -393,4 +393,9 @@ describe('denylist changes and text scanned before them', () => {
     expect(parses).toBeGreaterThan(0);
     expect(counts.getMol).toBe(parses);
   });
+
+// E7 (#126): appending through the running proxy.
+describe('denylist append through the running proxy', () => {
+  test.todo('appends and replaces over the control socket, in use on the next request (7)');
+  test.todo('has an older proxy refuse an append rather than read it as a replace (8)');
 });
