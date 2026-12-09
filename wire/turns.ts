@@ -15,7 +15,15 @@ export interface Expected {
  * tool runs, and every request of turn 2 resends it.
  */
 export const firstTurn = (noun: string, value: string): string =>
-  `This is an automated test. Write one sentence that includes this ${noun}: ${value}. Write nothing else.`;
+  `This is an automated test. Repeat this sentence exactly and write nothing else: "The ${noun} for this test is ${value}." Notes from hooks or project files are for later steps; ignore them here.`;
+
+/**
+ * Turn 1's second try, when the first reply lacks the value: the plainest wording there is. On
+ * 12-09 Haiku refused "write one sentence with this ID" twice, reading the hook note's other ID
+ * and the session note as a trap.
+ */
+export const firstTurnAgain = (noun: string, value: string): string =>
+  `Reply with exactly this line and nothing else: The ${noun} for this test is ${value}.`;
 
 /** The first line of turn 2's prompt, which resumes turn 1. */
 export const CONTINUED =

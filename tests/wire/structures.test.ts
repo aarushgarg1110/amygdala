@@ -22,7 +22,7 @@ import {
   structurePlan,
   withStructureConfig,
 } from '../../wire/structures.ts';
-import { CONTINUED, firstTurn } from '../../wire/turns.ts';
+import { CONTINUED, firstTurn, firstTurnAgain } from '../../wire/turns.ts';
 import { KEY } from '../harness.ts';
 
 const RDKIT = await loadRDKit();
@@ -138,7 +138,7 @@ describe('structure wire test', () => {
     const files = Object.fromEntries(
       readdirSync(folder.work).map((name) => [name, readFileSync(join(folder.work, name), 'utf8')]),
     );
-    const places = { first: folder.first, prompt: folder.prompt, ...files };
+    const places = { first: folder.firsts.join('\n'), prompt: folder.prompt, ...files };
     const where = (value: string) =>
       Object.entries(places).flatMap(([place, text]) => (text.includes(value) ? [place] : []));
 
@@ -250,7 +250,10 @@ describe('structure wire test in two turns', () => {
     const history = String(route('history')?.planted);
 
     // Assert
-    expect(folder.first).toBe(firstTurn('structure', history));
+    expect(folder.firsts).toEqual([
+      firstTurn('structure', history),
+      firstTurnAgain('structure', history),
+    ]);
     expect(folder.history).toBe(history);
     expect(folder.prompt.startsWith(CONTINUED)).toBe(true);
     expect(folder.prompt).not.toContain(history);

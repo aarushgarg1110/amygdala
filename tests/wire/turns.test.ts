@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import {
   CONTINUED,
   firstTurn,
+  firstTurnAgain,
   forgetProjects,
   missingSteps,
   repairPrompt,
@@ -22,13 +23,17 @@ const temporary = (name: string) => {
 
 // D3 (#120): each wire run in two turns, and one repair turn. Rows are #120's.
 describe('wire turns', () => {
-  test('puts only the step-1 instruction and the history value in turn 1 (1)', () => {
+  test('puts only the step-1 instruction and the history value in turn 1, then a plainer retry (1, 6)', () => {
     // Act
     const prompt = firstTurn('ID', 'CUST-271828182');
+    const again = firstTurnAgain('ID', 'CUST-271828182');
 
-    // Assert: no step, file or tool is named, so nothing but the sentence can happen first.
+    // Assert: a fixed sentence to repeat, so there is nothing to decide and no tool to run.
     expect(prompt).toBe(
-      'This is an automated test. Write one sentence that includes this ID: CUST-271828182. Write nothing else.',
+      'This is an automated test. Repeat this sentence exactly and write nothing else: "The ID for this test is CUST-271828182." Notes from hooks or project files are for later steps; ignore them here.',
+    );
+    expect(again).toBe(
+      'Reply with exactly this line and nothing else: The ID for this test is CUST-271828182.',
     );
   });
 

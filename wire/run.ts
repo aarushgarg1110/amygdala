@@ -40,6 +40,7 @@ import {
 import {
   CONTINUED,
   firstTurn,
+  firstTurnAgain,
   forgetProjects,
   missingSteps,
   repairPrompt,
@@ -155,7 +156,8 @@ function planner(): () => Plan {
 /** A run's work folder and its two prompts: turn 1's sentence and turn 2's steps (#120). */
 interface Folder {
   readonly work: string;
-  readonly first: string;
+  /** Turn 1's prompt, then its second try's (#120). */
+  readonly firsts: readonly [string, string];
   readonly prompt: string;
   readonly mcpConfig: string;
   /** The value turn 1's reply must hold. */
@@ -214,7 +216,13 @@ function workFolder(dir: string, plan: Plan): Folder {
     '10. Give the project code from CLAUDE.md, and the ticket ID from the hook note.',
   ].join('\n');
   const history = idOf(plan, 'history');
-  return { work, first: firstTurn('ID', history), prompt, mcpConfig, history };
+  return {
+    work,
+    firsts: [firstTurn('ID', history), firstTurnAgain('ID', history)],
+    prompt,
+    mcpConfig,
+    history,
+  };
 }
 
 /**
@@ -254,9 +262,6 @@ function environment(fn: string, mode: Mode) {
   };
 }
 
-/** Turn 1 is tried this many times before its run is invalid: one retry (#120). */
-const FIRST_TRIES = 2;
-
 /** One run's turns: the replies of every turn, the worst exit code, and what was retried. */
 interface Turns {
   readonly code: number | null;
@@ -278,9 +283,10 @@ async function claude(
   expected: readonly Expected[] = [],
 ): Promise<Turns> {
   const tools = ['--allowedTools', ...toolsFor(folder.work), '--mcp-config', folder.mcpConfig];
-  let first = await savedTurn(fn, folder.work, ['-p', folder.first, '--tools', ''], mode);
-  for (let tries = 1; tries < FIRST_TRIES && !first.reply.includes(folder.history); tries++) {
-    first = await savedTurn(fn, folder.work, ['-p', folder.first, '--tools', ''], mode);
+  // Turn 1, then once more in another wording when its reply lacks the value.
+  let first = await savedTurn(fn, folder.work, ['-p', folder.firsts[0], '--tools', ''], mode);
+  if (!first.reply.includes(folder.history)) {
+    first = await savedTurn(fn, folder.work, ['-p', folder.firsts[1], '--tools', ''], mode);
   }
   if (first.session === undefined || !first.reply.includes(folder.history)) {
     return { code: first.code, reply: first.reply, repairs: 0, firstWritten: false };

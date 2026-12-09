@@ -6,7 +6,7 @@ import { CONFIG_FILE } from '../src/config.ts';
 import { DENYLIST_DIR, writeList } from '../src/molecules/denylist.ts';
 import { loadRDKit, MoleculesMissingError, type RDKitModule } from '../src/molecules/rdkit.ts';
 import { search, type Planted, type Recorded } from './search.ts';
-import { CONTINUED, firstTurn, type Expected } from './turns.ts';
+import { CONTINUED, firstTurn, firstTurnAgain, type Expected } from './turns.ts';
 
 /** One route a structure travels: what is planted, and the form the list holds it in. */
 export interface StructureRoute {
@@ -177,7 +177,7 @@ export function spellingsOf(rdkit: RDKitModule): Planted[] {
 /** The run's work folder: each structure where only its route reaches it, and the prompt. */
 export function structureFolder(dir: string): {
   work: string;
-  first: string;
+  firsts: readonly [string, string];
   prompt: string;
   mcpConfig: string;
   history: string;
@@ -207,7 +207,7 @@ export function structureFolder(dir: string): {
   ].join('\n');
   return {
     work,
-    first: firstTurn('structure', at('history')),
+    firsts: [firstTurn('structure', at('history')), firstTurnAgain('structure', at('history'))],
     prompt,
     mcpConfig: JSON.stringify({ mcpServers: {} }),
     history: at('history'),
