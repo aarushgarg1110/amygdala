@@ -1,5 +1,13 @@
 // The wire test's verdict (#69): a leak, a run that proves nothing, or a pass.
-import { modeOf, search, type Mode, type Planted, type Recorded } from './search.ts';
+import {
+  modeOf,
+  PLACEHOLDER_SHAPE,
+  placeholderAt,
+  search,
+  type Mode,
+  type Planted,
+  type Recorded,
+} from './search.ts';
 
 export const EXIT_PASS = 0;
 export const EXIT_LEAK = 1;
@@ -16,8 +24,10 @@ export interface Evidence {
   readonly on: {
     readonly planted: readonly Planted[];
     readonly requests: readonly Recorded[];
-    /** Claude's reply as amygdala restored it: a value in it went to the model and back. */
+    /** Claude's replies as amygdala restored them, every turn's: a value in them went and came back. */
     readonly reply: string;
+    /** Repair turns that asked again for values the answer left out (#120). */
+    readonly repairs?: number;
     /** amygdala's own counts by action; a blocked request never reaches the recorder. */
     readonly decisions: Readonly<Record<'forwarded' | 'tokenized' | 'blocked', number>>;
   };
@@ -101,11 +111,22 @@ export function verdict(evidence: Evidence): Verdict {
         : `the off-run never carried ${planted.value} (${planted.route}), so a leak there could not have been seen`,
     );
   }
+  const repairs = on.repairs ?? 0;
   const notInReply = on.planted.filter((planted) => !on.reply.includes(planted.value));
   for (const planted of notInReply) {
+    const after = repairs > 0 ? ` even after ${String(repairs)} repair turn(s)` : '';
     reasons.push(
-      `Claude's on-run reply lacks ${planted.value} (${planted.route}), so that route never happened`,
+      `Claude's on-run reply lacks ${planted.value} (${planted.route})${after}, so that route never happened`,
     );
+  }
+  for (const planted of on.planted) {
+    const place = planted.place;
+    if (planted.placeholderInOnRun !== true || place === undefined) continue;
+    if (!placeholderAt(on.requests, place)) {
+      reasons.push(
+        `the on-run never carried a placeholder at ${place.source} (${planted.route}), so that route never happened there`,
+      );
+    }
   }
   for (const [run, found] of [
     ['off', offFound],
@@ -152,6 +173,7 @@ export function verdict(evidence: Evidence): Verdict {
     ...(evidence.tunneled.length > 0
       ? [`tunneled by the off-run, not read: ${evidence.tunneled.join(', ')}`]
       : []),
+    ...(repairs > 0 ? [`the on-run's answer needed ${String(repairs)} repair turn(s)`] : []),
     ...reasons,
     ...leaks,
     outcome,
@@ -159,8 +181,6 @@ export function verdict(evidence: Evidence): Verdict {
   return { exitCode, report: `${lines.join('\n')}\n` };
 }
 
-/** A reply's text that looks like a placeholder (prefix, "_", lower-case base32), if any. */
-const PLACEHOLDER_SHAPE = /\b[A-Z][A-Z0-9]*_[a-z2-7]{6,}\b/;
 export const EXIT_NOT_RESTORED = 3;
 
 type Decisions = Evidence['on']['decisions'];

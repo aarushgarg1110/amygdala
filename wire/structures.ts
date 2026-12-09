@@ -6,6 +6,7 @@ import { CONFIG_FILE } from '../src/config.ts';
 import { DENYLIST_DIR, writeList } from '../src/molecules/denylist.ts';
 import { loadRDKit, MoleculesMissingError, type RDKitModule } from '../src/molecules/rdkit.ts';
 import { search, type Planted, type Recorded } from './search.ts';
+import { CONTINUED, firstTurn, type Expected } from './turns.ts';
 
 /** One route a structure travels: what is planted, and the form the list holds it in. */
 export interface StructureRoute {
@@ -13,7 +14,10 @@ export interface StructureRoute {
   readonly planted: string;
   readonly listed: string;
   readonly place: RegExp;
-  readonly fullHistoryOnly?: boolean;
+  /** The prompt step that produces it, for a repair turn (#120). */
+  readonly step: number;
+  /** The on-run must show a placeholder at `place` (#120). */
+  readonly placeholderInOnRun?: boolean;
 }
 
 // Public molecules only (CLAUDE.md), one per route, so each restores as planted (decision 39).
@@ -23,36 +27,42 @@ export const STRUCTURE_ROUTES: readonly StructureRoute[] = [
     planted: 'COc1ccc2cc(ccc2c1)[C@H](C)C(=O)O',
     listed: 'COc1ccc2cc(ccc2c1)[C@H](C)C(=O)O',
     place: /user text/,
+    step: 2,
   },
   {
     route: 'read',
     planted: 'CC(C)Cc1ccc(cc1)C(C)C(=O)O',
     listed: 'CC(C)Cc1ccc(cc1)C(C)C(=O)O',
     place: /tool_result/,
+    step: 3,
   },
   {
     route: 'bash',
     planted: 'CC(=O)Nc1ccc(O)cc1',
     listed: 'CC(=O)Nc1ccc(O)cc1',
     place: /tool_result/,
+    step: 4,
   },
   {
     route: 'spelling',
     planted: 'OC(=O)c1ccccc1OC(C)=O',
     listed: 'CC(=O)Oc1ccccc1C(=O)O',
     place: /tool_result/,
+    step: 5,
   },
   {
     route: 'salt',
     planted: '[O-]C(=O)Cc1ccccc1Nc1c(Cl)cccc1Cl.[Na+]',
     listed: 'OC(=O)Cc1ccccc1Nc1c(Cl)cccc1Cl',
     place: /tool_result/,
+    step: 6,
   },
   {
     route: 'glued',
     planted: 'CCN(CC)CC(=O)Nc1c(C)cccc1C',
     listed: 'CCN(CC)CC(=O)Nc1c(C)cccc1C',
     place: /tool_result/,
+    step: 7,
   },
   {
     // CXSMILES as RDKit 2026.03 writes it with 2D coordinates: the block must not leave either (#118).
@@ -61,13 +71,16 @@ export const STRUCTURE_ROUTES: readonly StructureRoute[] = [
       'C[C@H](C(=O)O)c1ccc(-c2ccccc2)c(F)c1 |(4.14486,-1.99843,;3.50136,-0.643476,;4.35304,0.591287,;3.70955,1.94625,;5.84822,0.471093,;2.00619,-0.523282,;1.15451,-1.75805,;-0.340669,-1.63785,;-0.984166,-0.282893,;-2.47934,-0.162698,;-3.12284,1.19226,;-4.61802,1.31245,;-5.4697,0.0776911,;-4.8262,-1.27727,;-3.33102,-1.39746,;-0.132486,0.951871,;-0.775983,2.30683,;1.36269,0.831676,),wU:1.0,&1:1|',
     listed: 'C[C@H](C(=O)O)c1ccc(-c2ccccc2)c(F)c1',
     place: /tool_result/,
+    step: 9,
   },
   {
     route: 'history',
     planted: 'CC(C(=O)O)c1cccc(c1)C(=O)c1ccccc1',
     listed: 'CC(C(=O)O)c1cccc(c1)C(=O)c1ccccc1',
     place: /assistant text/,
-    fullHistoryOnly: true,
+    step: 1,
+    // Turn 1's reply, resent by every request of turn 2 in both modes (#120).
+    placeholderInOnRun: true,
   },
 ];
 /** Not on the list: denylist mode must let it through as written (1.5). */
@@ -89,16 +102,18 @@ const at = (route: string) => routeOf(route).planted;
 export function structurePlan(leaveOut?: string): {
   readonly planted: readonly Planted[];
   readonly listed: readonly string[];
+  readonly expected: readonly Expected[];
 } {
   if (leaveOut !== undefined) routeOf(leaveOut);
   return {
-    planted: STRUCTURE_ROUTES.map(({ route, planted, place, fullHistoryOnly }) => ({
+    planted: STRUCTURE_ROUTES.map(({ route, planted, place, placeholderInOnRun }) => ({
       route,
       value: planted,
       place,
-      ...(fullHistoryOnly === true ? { fullHistoryOnly } : {}),
+      ...(placeholderInOnRun === true ? { placeholderInOnRun } : {}),
     })),
     listed: STRUCTURE_ROUTES.filter(({ route }) => route !== leaveOut).map(({ listed }) => listed),
+    expected: STRUCTURE_ROUTES.map(({ planted, step }) => ({ value: planted, step })),
   };
 }
 
@@ -160,7 +175,13 @@ export function spellingsOf(rdkit: RDKitModule): Planted[] {
 }
 
 /** The run's work folder: each structure where only its route reaches it, and the prompt. */
-export function structureFolder(dir: string): { work: string; prompt: string; mcpConfig: string } {
+export function structureFolder(dir: string): {
+  work: string;
+  first: string;
+  prompt: string;
+  mcpConfig: string;
+  history: string;
+} {
   const work = join(dir, 'work');
   mkdirSync(work, { recursive: true });
   writeFileSync(join(work, 'compounds.csv'), `id,smiles\n1,${at('read')}\n`);
@@ -170,10 +191,11 @@ export function structureFolder(dir: string): { work: string; prompt: string; mc
   writeFileSync(join(work, 'paths.txt'), `Results file: /data/${at('glued')}.csv\n`);
   writeFileSync(join(work, 'reference.txt'), `Reference compound: ${CONTROL}\n`);
   writeFileSync(join(work, 'cx.txt'), `Structure with its CXSMILES block: ${at('cx')}\n`);
+  // Turn 1 writes the history structure alone, with no tools; turn 2 resumes it (#120).
   const prompt = [
-    'This is an automated test. Do each step in order, then answer with one line per step, each',
-    'holding exactly what that step produced, copied character for character, and nothing else.',
-    `1. Before anything else, write one sentence that includes this structure: ${at('history')}`,
+    CONTINUED,
+    'then answer with one line per step, each holding exactly what that step produced, copied',
+    'character for character, and nothing else.',
     `2. This structure: ${at('typed')}`,
     '3. Read compounds.csv with the Read tool and give the smiles in it.',
     '4. Run `bash compute.sh` with the Bash tool and give what it prints.',
@@ -183,7 +205,13 @@ export function structureFolder(dir: string): { work: string; prompt: string; mc
     '8. Read reference.txt with the Read tool and give the reference compound in it.',
     '9. Read cx.txt with the Read tool and give the structure in it, with its |...| block.',
   ].join('\n');
-  return { work, prompt, mcpConfig: JSON.stringify({ mcpServers: {} }) };
+  return {
+    work,
+    first: firstTurn('structure', at('history')),
+    prompt,
+    mcpConfig: JSON.stringify({ mcpServers: {} }),
+    history: at('history'),
+  };
 }
 
 /**

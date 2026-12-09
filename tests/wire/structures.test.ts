@@ -22,6 +22,7 @@ import {
   structurePlan,
   withStructureConfig,
 } from '../../wire/structures.ts';
+import { CONTINUED, firstTurn } from '../../wire/turns.ts';
 import { KEY } from '../harness.ts';
 
 const RDKIT = await loadRDKit();
@@ -137,7 +138,7 @@ describe('structure wire test', () => {
     const files = Object.fromEntries(
       readdirSync(folder.work).map((name) => [name, readFileSync(join(folder.work, name), 'utf8')]),
     );
-    const places = { prompt: folder.prompt, ...files };
+    const places = { first: folder.first, prompt: folder.prompt, ...files };
     const where = (value: string) =>
       Object.entries(places).flatMap(([place, text]) => (text.includes(value) ? [place] : []));
 
@@ -154,7 +155,7 @@ describe('structure wire test', () => {
       salt: ['salt.txt'],
       glued: ['paths.txt'],
       cx: ['cx.txt'],
-      history: ['prompt'],
+      history: ['first'],
     });
     expect(where(CONTROL)).toEqual(['reference.txt']);
     expect(execFileSync('/bin/bash', [join(folder.work, 'compute.sh')], { encoding: 'utf8' })).toBe(
@@ -243,6 +244,28 @@ describe('structure wire test with a CXSMILES canary', () => {
 
 // D3 (#120): the structure prompt in two turns.
 describe('structure wire test in two turns', () => {
-  test.todo('puts only the history structure in turn 1 and the other steps in turn 2 (1, 2)');
-  test.todo('plans the history route in both modes (4)');
+  test('puts only the history structure in turn 1 and the other steps in turn 2 (1, 2)', () => {
+    // Act
+    const folder = structureFolder(temporary());
+    const history = String(route('history')?.planted);
+
+    // Assert
+    expect(folder.first).toBe(firstTurn('structure', history));
+    expect(folder.history).toBe(history);
+    expect(folder.prompt.startsWith(CONTINUED)).toBe(true);
+    expect(folder.prompt).not.toContain(history);
+    expect(folder.prompt).not.toMatch(/^1\. /m);
+    expect(folder.prompt).toContain(String(route('typed')?.planted));
+  });
+
+  test('plans the history route in both modes, proved on-run by a placeholder (4)', () => {
+    // Act
+    const plan = structurePlan();
+    const history = plan.planted.find((planted) => planted.route === 'history');
+
+    // Assert
+    expect(history?.fullHistoryOnly).toBeUndefined();
+    expect(history?.placeholderInOnRun).toBe(true);
+    expect(plan.expected.map(({ step }) => step)).toEqual([2, 3, 4, 5, 6, 7, 9, 1]);
+  });
 });

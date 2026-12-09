@@ -8,7 +8,13 @@ import {
   zstdCompressSync,
 } from 'node:zlib';
 import { describe, expect, test } from 'vitest';
-import { MIN_VALUE_BYTES, modeOf, search, type Recorded } from '../../wire/search.ts';
+import {
+  MIN_VALUE_BYTES,
+  modeOf,
+  placeholderAt,
+  search,
+  type Recorded,
+} from '../../wire/search.ts';
 
 // Mixed case, a space, quotes and a slash, with hex digits a-f in its bytes, so that every form
 // below differs from every other, upper-case hex included.
@@ -352,5 +358,33 @@ describe('the mode of a run', () => {
     { mode: 'no model requests', requests: [withBody('x'), asJson({ text: 'y' })] },
   ])('reads a $mode run (5)', ({ mode, requests }) => {
     expect(modeOf(requests)).toBe(mode);
+  });
+});
+
+// D3 (#120): a placeholder where a route's value would be, proof the on-run took the route.
+describe('placeholderAt', () => {
+  const ASSISTANT = JSON.stringify({
+    messages: [{ role: 'assistant', content: [{ type: 'text', text: 'one CUST_abcdefghijkl' }] }],
+  });
+
+  test('finds a placeholder only in a part named like the place', () => {
+    expect(placeholderAt([withBody(ASSISTANT)], /assistant text/)).toBe(true);
+    expect(placeholderAt([withBody(ASSISTANT)], /user text/)).toBe(false);
+  });
+
+  test('finds none in a part that holds no placeholder', () => {
+    const plain = JSON.stringify({
+      messages: [{ role: 'assistant', content: [{ type: 'text', text: 'the ID was given' }] }],
+    });
+    expect(placeholderAt([withBody(plain)], /assistant text/)).toBe(false);
+  });
+
+  test('finds none in a body that is not a messages request', () => {
+    expect(placeholderAt([withBody('plain CUST_abcdefghijkl')], /assistant text/)).toBe(false);
+  });
+
+  test('reads a body it cannot decode as it came', () => {
+    const sent = withBody(ASSISTANT, [['content-encoding', 'compress']]);
+    expect(placeholderAt([sent], /assistant text/)).toBe(true);
   });
 });

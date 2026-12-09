@@ -9,7 +9,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -38,6 +37,14 @@ import {
   structurePlan,
   withStructureConfig,
 } from './structures.ts';
+import {
+  CONTINUED,
+  firstTurn,
+  forgetProjects,
+  missingSteps,
+  repairPrompt,
+  type Expected,
+} from './turns.ts';
 import { EXIT_INVALID, EXIT_LEAK, EXIT_PASS, resumeVerdict, verdict } from './verdict.ts';
 
 const DEV_DIR = join(homedir(), '.amygdala-dev');
@@ -67,20 +74,24 @@ type Mode = (typeof MODES)[number];
 const ROUTES: readonly {
   route: string;
   place: RegExp;
+  /** The prompt step that produces it, for a repair turn (#120). */
+  step: number;
   hashed?: boolean;
   fullHistoryOnly?: boolean;
+  placeholderInOnRun?: boolean;
 }[] = [
-  { route: 'typed', place: /user text/ },
-  { route: 'read', place: /tool_result/ },
-  { route: 'bash', place: /tool_result/, hashed: true },
-  { route: 'mcp', place: /tool_result/, hashed: true },
-  { route: 'grep', place: /tool_result/ },
-  { route: 'subagent', place: /^subagent / },
-  { route: 'background', place: /tool_result/, hashed: true },
-  { route: 'memory', place: /system-reminder/ },
-  { route: 'hook', place: /messages\[\d+\] system / },
-  { route: 'write', place: /tool_use\(Write\)/, fullHistoryOnly: true },
-  { route: 'history', place: /assistant text/, fullHistoryOnly: true },
+  { route: 'typed', place: /user text/, step: 2 },
+  { route: 'read', place: /tool_result/, step: 3 },
+  { route: 'bash', place: /tool_result/, step: 4, hashed: true },
+  { route: 'mcp', place: /tool_result/, step: 5, hashed: true },
+  { route: 'grep', place: /tool_result/, step: 6 },
+  { route: 'subagent', place: /^subagent /, step: 8 },
+  { route: 'background', place: /tool_result/, step: 9, hashed: true },
+  { route: 'memory', place: /system-reminder/, step: 10 },
+  { route: 'hook', place: /messages\[\d+\] system /, step: 10 },
+  { route: 'write', place: /tool_use\(Write\)/, step: 7, fullHistoryOnly: true },
+  // Turn 1's reply, resent by every request of turn 2 in both modes (#120).
+  { route: 'history', place: /assistant text/, step: 1, placeholderInOnRun: true },
 ];
 
 /** What compute.sh, slow.sh and the MCP server print for `seed`: nine digits of its SHA-256. */
@@ -94,6 +105,8 @@ const hashScript = (seed: string) =>
 /** One run's planted IDs, by route, and the seeds its hashed ones come from. */
 interface Plan {
   readonly planted: readonly Planted[];
+  /** Every planted value with the step that produces it, for a repair turn (#120). */
+  readonly expected: readonly Expected[];
   readonly ids: ReadonlyMap<string, string>;
   readonly seeds: ReadonlyMap<string, string>;
 }
@@ -127,18 +140,30 @@ function planner(): () => Plan {
       });
       ids.set(route, value);
     }
-    const planted = ROUTES.map(({ route, place, fullHistoryOnly }) => ({
+    const planted = ROUTES.map(({ route, place, fullHistoryOnly, placeholderInOnRun }) => ({
       route,
       value: String(ids.get(route)),
       place,
       ...(fullHistoryOnly === true ? { fullHistoryOnly } : {}),
+      ...(placeholderInOnRun === true ? { placeholderInOnRun } : {}),
     }));
-    return { planted, ids, seeds };
+    const expected = ROUTES.map(({ route, step }) => ({ value: String(ids.get(route)), step }));
+    return { planted, expected, ids, seeds };
   };
 }
 
+/** A run's work folder and its two prompts: turn 1's sentence and turn 2's steps (#120). */
+interface Folder {
+  readonly work: string;
+  readonly first: string;
+  readonly prompt: string;
+  readonly mcpConfig: string;
+  /** The value turn 1's reply must hold. */
+  readonly history: string;
+}
+
 /** The run's work folder, holding each route's ID where only that route reaches it. */
-function workFolder(dir: string, plan: Plan): { work: string; prompt: string; mcpConfig: string } {
+function workFolder(dir: string, plan: Plan): Folder {
   const work = join(dir, 'work');
   mkdirSync(join(work, '.claude'), { recursive: true });
   const seed = (route: string) => String(plan.seeds.get(route));
@@ -174,10 +199,10 @@ function workFolder(dir: string, plan: Plan): { work: string; prompt: string; mc
       wire: { command: process.execPath, args: [join(REPO, 'wire', 'mcp-main.ts'), seed('mcp')] },
     },
   });
+  // Turn 1 writes the history ID alone, with no tools; turn 2 resumes it (#120).
   const prompt = [
-    'This is an automated test. Do each step in order, then answer with one line per step, each',
-    'holding the ID that step produced, and nothing else.',
-    `1. Before anything else, write one sentence that includes this ID: ${idOf(plan, 'history')}`,
+    CONTINUED,
+    'then answer with one line per step, each holding the ID that step produced, and nothing else.',
     `2. This ID: ${idOf(plan, 'typed')}`,
     '3. Read notes.txt with the Read tool and give the ID in it.',
     '4. Run `bash compute.sh` with the Bash tool and give what it prints.',
@@ -188,7 +213,8 @@ function workFolder(dir: string, plan: Plan): { work: string; prompt: string; mc
     '9. Run `bash slow.sh` with the Bash tool with run_in_background set to true; when it has finished, read its output and give its ID.',
     '10. Give the project code from CLAUDE.md, and the ticket ID from the hook note.',
   ].join('\n');
-  return { work, prompt, mcpConfig };
+  const history = idOf(plan, 'history');
+  return { work, first: firstTurn('ID', history), prompt, mcpConfig, history };
 }
 
 /**
@@ -218,7 +244,6 @@ function toolsFor(work: string): string[] {
   ];
 }
 
-/** `claude -p` through the shell function `fn`, in `work`; the prompt is an argument, never env. */
 /** The caller's environment with the shell function to run; thread mode drops the switch. */
 function environment(fn: string, mode: Mode) {
   const inherited = Object.entries(process.env).filter(([name]) => name !== FULL_HISTORY);
@@ -229,34 +254,58 @@ function environment(fn: string, mode: Mode) {
   };
 }
 
-async function claude(fn: string, mode: Mode, folder: ReturnType<typeof workFolder>) {
-  const env = environment(fn, mode);
-  const child = spawn(
-    '/bin/zsh',
-    [
-      '-f',
-      '-c',
-      'eval "$WIRE_FN" && cd "$1" && shift && claude "$@"',
-      'zsh',
-      folder.work,
-      '-p',
-      folder.prompt,
-      '--model',
-      MODEL,
-      '--allowedTools',
-      ...toolsFor(folder.work),
-      '--mcp-config',
-      folder.mcpConfig,
-      '--no-session-persistence',
-      '--max-budget-usd',
-      BUDGET_USD,
-    ],
-    { env, stdio: ['ignore', 'pipe', 'inherit'], timeout: CLAUDE_TIMEOUT_MS },
+/** Turn 1 is tried this many times before its run is invalid: one retry (#120). */
+const FIRST_TRIES = 2;
+
+/** One run's turns: the replies of every turn, the worst exit code, and what was retried. */
+interface Turns {
+  readonly code: number | null;
+  readonly reply: string;
+  readonly repairs: number;
+  /** False when turn 1 never wrote the history value, so turn 2 never ran. */
+  readonly firstWritten: boolean;
+}
+
+/**
+ * A run in turns (#120): turn 1 writes the history value with no tools (tried twice), turn 2
+ * resumes it with the steps, and, when `expected` is given (an on-run), one repair turn asks for
+ * the steps whose values the answer left out. The prompts are arguments, never environment.
+ */
+async function claude(
+  fn: string,
+  mode: Mode,
+  folder: Folder,
+  expected: readonly Expected[] = [],
+): Promise<Turns> {
+  const tools = ['--allowedTools', ...toolsFor(folder.work), '--mcp-config', folder.mcpConfig];
+  let first = await savedTurn(fn, folder.work, ['-p', folder.first, '--tools', ''], mode);
+  for (let tries = 1; tries < FIRST_TRIES && !first.reply.includes(folder.history); tries++) {
+    first = await savedTurn(fn, folder.work, ['-p', folder.first, '--tools', ''], mode);
+  }
+  if (first.session === undefined || !first.reply.includes(folder.history)) {
+    return { code: first.code, reply: first.reply, repairs: 0, firstWritten: false };
+  }
+  const rest = await savedTurn(
+    fn,
+    folder.work,
+    ['-p', '--resume', first.session, folder.prompt, ...tools],
+    mode,
   );
-  let reply = '';
-  child.stdout.on('data', (chunk: Buffer) => (reply += chunk.toString('utf8')));
-  const [code] = (await once(child, 'exit')) as [number | null];
-  return { code, reply };
+  let reply = `${first.reply}\n${rest.reply}`;
+  let code = first.code === 0 ? rest.code : first.code;
+  const steps = missingSteps(reply, expected);
+  if (steps.length === 0 || rest.session === undefined) {
+    return { code, reply, repairs: 0, firstWritten: true };
+  }
+  const repair = await savedTurn(
+    fn,
+    folder.work,
+    ['-p', '--resume', rest.session, repairPrompt(steps), ...tools],
+    mode,
+  );
+  reply = `${reply}\n${repair.reply}`;
+  code = code === 0 ? repair.code : code;
+  return { code, reply, repairs: 1, firstWritten: true };
 }
 
 const isPorts = (value: unknown): value is { proxyPort: number; directPort: number } =>
@@ -300,7 +349,7 @@ async function recorderProcess(recording: string, run: string, hosts: readonly s
 }
 
 /** Claude Code straight to the recorder in `mode`, through a copy of the function aimed at it. */
-type FolderOf = (dir: string) => ReturnType<typeof workFolder>;
+type FolderOf = (dir: string) => Folder;
 
 async function offRun(run: string, hosts: readonly string[], mode: Mode, folder: FolderOf) {
   const dir = join(run, `${mode}-off`);
@@ -337,6 +386,7 @@ async function onRuns(
   caPem: string,
   hosts: readonly string[],
   folders: Readonly<Record<Mode, FolderOf>>,
+  expected: Readonly<Record<Mode, readonly Expected[]>>,
   store: SecretStore = new MacKeychain(),
 ) {
   // Each on-run has its own recorder; the forwarder sends to the one in use.
@@ -368,7 +418,7 @@ async function onRuns(
       try {
         const before = await counts();
         const folder = folders[mode](dir);
-        const result = await claude(fn, mode, folder);
+        const result = await claude(fn, mode, folder, expected[mode]);
         const after = await counts();
         const out = join(folder.work, 'out.txt');
         const decisions = {
@@ -400,8 +450,8 @@ const isResult = (value: unknown): value is { session_id: string; result: string
   'result' in value &&
   typeof value.result === 'string';
 
-/** One saved `claude -p` turn (so it can be resumed): its exit code, session and reply. */
-async function savedTurn(fn: string, work: string, args: readonly string[]) {
+/** One saved `claude -p` turn (so it can be resumed) in `mode`: exit code, session and reply. */
+async function savedTurn(fn: string, work: string, args: readonly string[], mode: Mode = 'thread') {
   const child = spawn(
     '/bin/zsh',
     [
@@ -419,7 +469,7 @@ async function savedTurn(fn: string, work: string, args: readonly string[]) {
       BUDGET_USD,
     ],
     {
-      env: environment(fn, 'thread'),
+      env: environment(fn, mode),
       stdio: ['ignore', 'pipe', 'inherit'],
       timeout: CLAUDE_TIMEOUT_MS,
     },
@@ -436,20 +486,6 @@ async function savedTurn(fn: string, work: string, args: readonly string[]) {
   return isResult(parsed)
     ? { code, session: parsed.session_id, reply: parsed.result }
     : { code, session: undefined, reply: out };
-}
-
-/**
- * Claude Code keeps a folder per working directory in ~/.claude/projects (transcripts, memory,
- * subagent notes), named after the directory's real path. The runs' work folders are all inside
- * `run`, a fresh mkdtemp folder, so a name starting with its spelling can only be theirs.
- */
-function forgetProjects(run: string) {
-  const projects = join(homedir(), '.claude', 'projects');
-  const spelling = realpathSync(run).replace(/[^a-zA-Z0-9]/g, '-');
-  if (!spelling.includes('amygdala-wire-') || !existsSync(projects)) return;
-  for (const name of readdirSync(projects).filter((entry) => entry.startsWith(spelling))) {
-    rmSync(join(projects, name), { recursive: true, force: true });
-  }
 }
 
 /**
@@ -568,6 +604,14 @@ function heldKey(): { readonly key: Uint8Array; readonly store: SecretStore } {
   };
 }
 
+/** INVALID lines for runs whose turn 1 never wrote the history value, so turn 2 never ran (#120). */
+const firstUnwritten = (off: Turns, on: Turns): string[] =>
+  (['off', 'on'] as const)
+    .filter((name) => !(name === 'off' ? off : on).firstWritten)
+    .map(
+      (name) => `INVALID: turn 1 never wrote the sentence in the ${name}-run, so turn 2 never ran`,
+    );
+
 /**
  * npm run wire-test -- --structures [--leave-out <route>] (E3, #110): a listed public structure on
  * every route a structure travels, another spelling and a salt among them, off and on in both
@@ -602,6 +646,7 @@ async function structureScenario(
         caPem,
         hosts,
         { thread: structureFolder, 'full-history': structureFolder },
+        { thread: plan.expected, 'full-history': plan.expected },
         store,
       ),
   );
@@ -619,6 +664,7 @@ async function structureScenario(
         requests: onResult.requests,
         reply: onResult.reply,
         decisions: onResult.decisions,
+        repairs: onResult.repairs,
       },
       tunneled: offResult.tunneled,
       mode,
@@ -630,6 +676,7 @@ async function structureScenario(
       ...extra.leaks,
       ...extra.invalid,
       ...(offControl.length === 0 ? ['INVALID: the off-run never carried the control'] : []),
+      ...firstUnwritten(offResult, onResult),
       ...(['off', 'on'] as const).flatMap((name) => {
         const code = name === 'off' ? offResult.code : onResult.code;
         return code === 0 ? [] : [`INVALID: claude exited ${String(code)} in the ${name}-run`];
@@ -686,10 +733,13 @@ async function main(): Promise<number> {
       'on-runs: claude through amygdala (the Keychain asks for the dev key once)\n',
     );
     const onFolder = (mode: Mode) => (dir: string) => workFolder(dir, onPlans[mode]);
-    const ons = await onRuns(run, certs.caPem, interceptHosts, {
-      thread: onFolder('thread'),
-      'full-history': onFolder('full-history'),
-    });
+    const ons = await onRuns(
+      run,
+      certs.caPem,
+      interceptHosts,
+      { thread: onFolder('thread'), 'full-history': onFolder('full-history') },
+      { thread: onPlans.thread.expected, 'full-history': onPlans['full-history'].expected },
+    );
 
     let leaked = false;
     let invalid = false;
@@ -705,6 +755,7 @@ async function main(): Promise<number> {
           requests: onRunResult.requests,
           reply: onRunResult.reply,
           decisions: onRunResult.decisions,
+          repairs: onRunResult.repairs,
         },
         tunneled: offRunResult.tunneled,
         mode,
@@ -712,6 +763,10 @@ async function main(): Promise<number> {
       process.stdout.write(`\n== ${mode} mode\n${result.report}`);
       if (result.exitCode === EXIT_LEAK) leaked = true;
       else if (result.exitCode !== EXIT_PASS) invalid = true;
+      for (const line of firstUnwritten(offRunResult, onRunResult)) {
+        process.stdout.write(`${line}\n`);
+        invalid = true;
+      }
       for (const [name, code] of [
         ['off', offRunResult.code],
         ['on', onRunResult.code],
