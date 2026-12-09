@@ -164,6 +164,7 @@ your-registry-export | amygdala denylist add - --name registry --format smi
   run on real values by design.
 - Services that MCP servers and plugins reach on their own: amygdala passes those connections through
   untouched.
+- amygdala's own key written as hex split across lines, or only part of it.
 - Claude Code started any other way: `command claude`, the desktop app, the browser, a program run by
   its full path, and anything sent before you installed amygdala.
 
