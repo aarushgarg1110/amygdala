@@ -410,3 +410,10 @@ prefix = "MOL"
     ]);
   });
 });
+
+// E6a (#133): the secret detector's config entry.
+describe('config: secret detector', () => {
+  test.todo(
+    'reads a secret entry with its default service prefix, and refuses a second one or an unknown key (9)',
+  );
+});

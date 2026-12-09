@@ -125,3 +125,8 @@ describe('session note on shared starts', () => {
     expect(stdout).toContain('pass the placeholder exactly as written');
   });
 });
+
+// E6a (#133): the session note names secret placeholders.
+describe('session note with secrets', () => {
+  test.todo('lists SECRET_ placeholders as a password or other secret (12)');
+});
