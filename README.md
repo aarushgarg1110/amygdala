@@ -217,9 +217,9 @@ Found a way for a protected value to get through? Report it privately; see
 
 ## Contributing
 
-Issues are welcome; outside pull requests wait for the license. See
+Issues and pull requests are welcome; contributions are made under Apache-2.0 (its section 5). See
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-Not chosen yet; it will be decided before v0.1. Until then, all rights are reserved.
+Apache-2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). If you use amygdala, GitHub's "Cite this repository" gives the citation.

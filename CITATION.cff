@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: If you use amygdala, please cite it as below.
+title: amygdala
+abstract: A local proxy that keeps confidential strings and chemical structures out of what Claude Code sends to Anthropic, with placeholders restored in replies and local tools.
+authors:
+  - family-names: Garg
+    given-names: Aarush
+version: 0.1.0
+date-released: 2026-12-08
+license: Apache-2.0
+repository-code: https://github.com/aarushgarg1110/amygdala
