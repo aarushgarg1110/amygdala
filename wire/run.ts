@@ -22,11 +22,22 @@ import { CA_FILE } from '../src/cert-store.ts';
 import { OpensslMinter } from '../src/certs.ts';
 import { loadConfig } from '../src/config.ts';
 import { forwarder } from '../src/intercept.ts';
-import { MacKeychain, tlsKeyStore } from '../src/keychain.ts';
+import { loadKey } from '../src/key.ts';
+import { MacKeychain, tlsKeyStore, type SecretStore } from '../src/keychain.ts';
 import { queryStatus, serve } from '../src/serve.ts';
 import { shellFunction } from '../src/shell.ts';
 import { readRecording } from './recorder.ts';
-import type { Planted } from './search.ts';
+import { search, type Planted } from './search.ts';
+import {
+  blocksOf,
+  CONTROL,
+  rdkitOrRefuse,
+  spellingsOf,
+  structureFolder,
+  structureFindings,
+  structurePlan,
+  withStructureConfig,
+} from './structures.ts';
 import { EXIT_INVALID, EXIT_LEAK, EXIT_PASS, resumeVerdict, verdict } from './verdict.ts';
 
 const DEV_DIR = join(homedir(), '.amygdala-dev');
@@ -289,7 +300,9 @@ async function recorderProcess(recording: string, run: string, hosts: readonly s
 }
 
 /** Claude Code straight to the recorder in `mode`, through a copy of the function aimed at it. */
-async function offRun(run: string, hosts: readonly string[], mode: Mode, plan: Plan) {
+type FolderOf = (dir: string) => ReturnType<typeof workFolder>;
+
+async function offRun(run: string, hosts: readonly string[], mode: Mode, folder: FolderOf) {
   const dir = join(run, `${mode}-off`);
   mkdirSync(dir);
   const recording = join(dir, 'recording');
@@ -303,7 +316,7 @@ async function offRun(run: string, hosts: readonly string[], mode: Mode, plan: P
       entry: 'wire-test',
       bedrock: NEVER_BEDROCK,
     });
-    const result = await claude(fn, mode, workFolder(dir, plan));
+    const result = await claude(fn, mode, folder(dir));
     return { ...result, ...readRecording(recording) };
   } finally {
     await recorder.stop();
@@ -323,12 +336,13 @@ async function onRuns(
   run: string,
   caPem: string,
   hosts: readonly string[],
-  plans: Readonly<Record<Mode, Plan>>,
+  folders: Readonly<Record<Mode, FolderOf>>,
+  store: SecretStore = new MacKeychain(),
 ) {
   // Each on-run has its own recorder; the forwarder sends to the one in use.
   let recorderPort = 0;
   const running = await serve(DEV_DIR, {
-    store: new MacKeychain(),
+    store,
     tlsKeys: tlsKeyStore(),
     version: 'wire-test',
     log: () => undefined,
@@ -353,7 +367,7 @@ async function onRuns(
       recorderPort = recorder.directPort;
       try {
         const before = await counts();
-        const folder = workFolder(dir, plans[mode]);
+        const folder = folders[mode](dir);
         const result = await claude(fn, mode, folder);
         const after = await counts();
         const out = join(folder.work, 'out.txt');
@@ -536,6 +550,100 @@ async function resumeScenario(run: string, caPem: string, hosts: readonly string
   return EXIT_INVALID;
 }
 
+/** The dev key, read once (one Keychain dialog), and a store that hands it out from memory. */
+function heldKey(): { readonly key: Uint8Array; readonly store: SecretStore } {
+  const key = loadKey(DEV_DIR, new MacKeychain());
+  const hex = Buffer.from(key).toString('hex');
+  const never = () => {
+    throw new Error('the wire test never changes a key');
+  };
+  return {
+    key,
+    store: {
+      has: (account) => account === DEV_DIR,
+      read: (account) => (account === DEV_DIR ? hex : undefined),
+      add: never,
+      remove: never,
+    },
+  };
+}
+
+/**
+ * npm run wire-test -- --structures [--leave-out <route>] (E3, #110): a listed public structure on
+ * every route a structure travels, another spelling and a salt among them, off and on in both
+ * modes, with an unlisted control that must pass unchanged.
+ */
+async function structureScenario(
+  run: string,
+  caPem: string,
+  hosts: readonly string[],
+  leaveOut: string | undefined,
+): Promise<number> {
+  const rdkit = await rdkitOrRefuse();
+  const plan = structurePlan(leaveOut);
+  const spellings = spellingsOf(rdkit);
+  const off = async (mode: Mode) => {
+    process.stderr.write(`structures, ${mode} off-run: claude straight to the recorder\n`);
+    const result = await offRun(run, hosts, mode, structureFolder);
+    process.stderr.write(`claude exited ${String(result.code)}; it answered:\n${result.reply}\n`);
+    return result;
+  };
+  const offs = { thread: await off('thread'), 'full-history': await off('full-history') };
+  process.stderr.write(
+    'structures, on-runs: through amygdala (the Keychain asks for the dev key once)\n',
+  );
+  const { key, store } = heldKey();
+  const ons = await withStructureConfig(
+    DEV_DIR,
+    { key, blocks: blocksOf(rdkit, plan.listed) },
+    () =>
+      onRuns(
+        run,
+        caPem,
+        hosts,
+        { thread: structureFolder, 'full-history': structureFolder },
+        store,
+      ),
+  );
+  let leaked = false;
+  let invalid = false;
+  for (const mode of MODES) {
+    const [offResult, onResult] = [offs[mode], ons[mode]];
+    process.stderr.write(
+      `structures, ${mode} on-run: claude exited ${String(onResult.code)}; it answered:\n${onResult.reply}\n`,
+    );
+    const result = verdict({
+      off: { planted: plan.planted, requests: offResult.requests },
+      on: {
+        planted: plan.planted,
+        requests: onResult.requests,
+        reply: onResult.reply,
+        decisions: onResult.decisions,
+      },
+      tunneled: offResult.tunneled,
+      mode,
+    });
+    const extra = structureFindings(onResult.requests, spellings);
+    // The off-run must carry the control too, or its arrival on the on-run proves nothing.
+    const offControl = search(offResult.requests, [{ route: 'control', value: CONTROL }]).hits;
+    const lines = [
+      ...extra.leaks,
+      ...extra.invalid,
+      ...(offControl.length === 0 ? ['INVALID: the off-run never carried the control'] : []),
+      ...(['off', 'on'] as const).flatMap((name) => {
+        const code = name === 'off' ? offResult.code : onResult.code;
+        return code === 0 ? [] : [`INVALID: claude exited ${String(code)} in the ${name}-run`];
+      }),
+    ];
+    process.stdout.write(
+      `\n== structures, ${mode} mode\n${result.report}${lines.map((line) => `${line}\n`).join('')}`,
+    );
+    if (result.exitCode === EXIT_LEAK || extra.leaks.length > 0) leaked = true;
+    else if (result.exitCode !== EXIT_PASS || lines.length > 0) invalid = true;
+  }
+  return leaked ? EXIT_LEAK : invalid ? EXIT_INVALID : EXIT_PASS;
+}
+
 async function main(): Promise<number> {
   const keep = process.argv.includes('--keep');
   const { interceptHosts } = loadConfig(DEV_DIR);
@@ -555,13 +663,20 @@ async function main(): Promise<number> {
     writeFileSync(join(run, CA_FILE), certs.caPem);
     if (process.argv.includes('--resume'))
       return await resumeScenario(run, certs.caPem, interceptHosts);
+    if (process.argv.includes('--structures')) {
+      const at = process.argv.indexOf('--leave-out');
+      const leaveOut = at < 0 ? undefined : process.argv[at + 1];
+      return await structureScenario(run, certs.caPem, interceptHosts, leaveOut);
+    }
     const plan = planner();
     const offPlans = { thread: plan(), 'full-history': plan() };
     const onPlans = { thread: plan(), 'full-history': plan() };
 
     const off = async (mode: Mode) => {
       process.stderr.write(`${mode} off-run: claude straight to the recorder\n`);
-      const result = await offRun(run, interceptHosts, mode, offPlans[mode]);
+      const result = await offRun(run, interceptHosts, mode, (dir) =>
+        workFolder(dir, offPlans[mode]),
+      );
       // Synthetic IDs only, so a missing value can be explained from the answer.
       process.stderr.write(`claude exited ${String(result.code)}; it answered:\n${result.reply}\n`);
       return result;
@@ -570,7 +685,11 @@ async function main(): Promise<number> {
     process.stderr.write(
       'on-runs: claude through amygdala (the Keychain asks for the dev key once)\n',
     );
-    const ons = await onRuns(run, certs.caPem, interceptHosts, onPlans);
+    const onFolder = (mode: Mode) => (dir: string) => workFolder(dir, onPlans[mode]);
+    const ons = await onRuns(run, certs.caPem, interceptHosts, {
+      thread: onFolder('thread'),
+      'full-history': onFolder('full-history'),
+    });
 
     let leaked = false;
     let invalid = false;
