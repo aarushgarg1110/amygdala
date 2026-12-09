@@ -323,3 +323,11 @@ describe('denylist changes through the running proxy', () => {
     expect(outcome.stderr).toBe('amygdala denylist: the running proxy refused: undefined\n');
   });
 });
+
+// #127: a denylist change reaches text the proxy scanned before it.
+describe('denylist changes and text scanned before them', () => {
+  test.todo('replaces a structure listed after its text was first scanned (1)');
+  test.todo('lets through a structure whose list was replaced without it (2)');
+  test.todo('forgets cached scans when a list is removed (3)');
+  test.todo('serves the same request from the cache when no list changed (4)');
+});

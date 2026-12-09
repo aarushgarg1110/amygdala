@@ -279,3 +279,9 @@ describe('RequestTokenizer', () => {
     );
   });
 });
+
+// #127: the scanner's cache follows its detectors' revisions. Rows are #127's.
+describe('request tokenizer cache and detector revisions', () => {
+  test.todo('drops its cache when a detector revision changes, and keeps it otherwise (6)');
+  test.todo('keeps its cache with detectors that report no revision (5)');
+});
