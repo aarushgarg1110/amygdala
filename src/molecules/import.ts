@@ -5,7 +5,7 @@ import type { SecretStore } from '../keychain.ts';
 import { queryStatus } from '../serve.ts';
 import { MIN_HEAVY_ATOMS } from './candidates.ts';
 import { COUNTERIONS } from './counterions.ts';
-import { readDenylist, removeList, writeList } from './denylist.ts';
+import { listExists, readDenylist, removeList, writeList } from './denylist.ts';
 import type { Molecules } from './molecules.ts';
 import { loadMolecules, SmilesError } from './prepare.ts';
 import type { RDKitModule } from './rdkit.ts';
@@ -99,6 +99,8 @@ export interface AddRequest {
   readonly name: string;
   readonly column?: string;
   readonly skipBad: boolean;
+  /** Swap the whole list instead of adding to it (#126). */
+  readonly replace: boolean;
 }
 
 export interface ListDeps {
@@ -133,14 +135,17 @@ export async function addList(dir: string, request: AddRequest, deps: ListDeps):
       ].join('\n'),
     );
   }
-  if (keyed.blocks.size === 0) {
+  // Adding nothing to a list is a no-op; replacing a list with nothing, or creating an empty one,
+  // would protect nothing and is refused.
+  if (keyed.blocks.size === 0 && (request.replace || !listExists(dir, detector, request.name))) {
     throw new ImportError(
       `no structures to import: nothing written, any list "${request.name}" unchanged`,
     );
   }
   const now = deps.now ?? (() => new Date());
+  const mode = request.replace ? 'replace' : 'append';
   const proxied = await throughProxy(dir, {
-    op: 'denylist-write',
+    op: request.replace ? 'denylist-write' : 'denylist-append',
     name: request.name,
     blocks: [...keyed.blocks],
     rows: rows.length,
@@ -154,9 +159,14 @@ export async function addList(dir: string, request: AddRequest, deps: ListDeps):
       request.name,
       { key: loadKey(dir, deps.store), blocks: keyed.blocks, rows: rows.length },
       now(),
+      mode,
     );
+  const change =
+    mode === 'replace'
+      ? `(+${String(written.added)} new, -${String(written.gone)} gone)`
+      : `(+${String(written.added)} new)`;
   return [
-    `${request.name}: ${plural(written.keys, 'key')} from ${plural(rows.length, 'row')} (+${String(written.added)} new, -${String(written.gone)} gone)`,
+    `${request.name}: ${plural(written.keys, 'key')} from ${plural(rows.length, 'row')} ${change}`,
     ...(keyed.counterions > 0 ? [`  ${plural(keyed.counterions, 'counterion')} skipped`] : []),
     ...(refused.length > 0
       ? [

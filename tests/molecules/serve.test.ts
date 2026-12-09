@@ -41,7 +41,7 @@ function withSmiles(folder: Folder, mode?: string, blocks?: readonly string[]) {
     mkdirSync(join(folder.dir, DENYLIST_DIR, 'structure'), { recursive: true });
     if (blocks.length > 0) {
       const list = { key, blocks: new Set(blocks), rows: blocks.length };
-      writeList(folder.dir, 'structure', 'test', list, new Date());
+      writeList(folder.dir, 'structure', 'test', list, new Date(), 'replace');
     }
   }
   return folder;
@@ -175,6 +175,7 @@ describe('serve with a smiles detector', () => {
       'old',
       { key: other, blocks: new Set([ASPIRIN_KEY]), rows: 1 },
       new Date(),
+      'replace',
     );
     const file = join(folder.dir, DENYLIST_DIR, 'structure', 'old.hmac');
 

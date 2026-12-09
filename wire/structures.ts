@@ -228,7 +228,7 @@ export async function withStructureConfig<T>(
   const before = readFileSync(file);
   try {
     writeFileSync(file, Buffer.concat([before, Buffer.from(SMILES_ENTRY)]));
-    writeList(dir, DETECTOR, LIST_NAME, { ...list, rows: list.blocks.size }, new Date());
+    writeList(dir, DETECTOR, LIST_NAME, { ...list, rows: list.blocks.size }, new Date(), 'replace');
     return await run();
   } finally {
     writeFileSync(file, before);

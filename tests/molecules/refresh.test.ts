@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { CA_FILE } from '../../src/cert-store.ts';
 import { CONFIG_FILE } from '../../src/config.ts';
-import { controlRequest, MAX_CONTROL_BYTES } from '../../src/control.ts';
+import { controlRequest, MAX_CONTROL_BYTES, parseRequest } from '../../src/control.ts';
 import { loadKey } from '../../src/key.ts';
 import { DENYLIST_DIR, denylistDigest, writeList } from '../../src/molecules/denylist.ts';
 import { loadRDKit } from '../../src/molecules/rdkit.ts';
@@ -42,6 +42,7 @@ async function folderWith(lists: Readonly<Record<string, readonly string[]>>, sm
       name,
       { key, blocks: new Set(blocks), rows: blocks.length },
       new Date(),
+      'replace',
     );
   }
   folder.store.calls.length = 0;
@@ -103,7 +104,7 @@ describe('denylist changes through the running proxy', () => {
 
     // Assert
     expect(outcome.stdout).toContain(
-      'new: 1 key from 1 row (+1 new, -0 gone)\nthe running proxy uses it now: 2 keys listed',
+      'new: 1 key from 1 row (+1 new)\nthe running proxy uses it now: 2 keys listed',
     );
     expect(reads(folder.store)).toBe(before);
     expect(await sent(folder, CAFFEINE)).not.toContain(CAFFEINE);
@@ -170,6 +171,7 @@ describe('denylist changes through the running proxy', () => {
       'stale',
       { key: other, blocks: new Set([CAFFEINE_KEY]), rows: 1 },
       new Date(),
+      'replace',
     );
 
     // Act
@@ -218,8 +220,8 @@ describe('denylist changes through the running proxy', () => {
     const second = await nightly('add', '-', '--name', 'acas', '--format', 'smi');
 
     // Assert
-    expect(first.stdout).toContain('acas: 1 key from 1 row (+1 new, -0 gone)');
-    expect(second.stdout).toContain('acas: 1 key from 1 row (+0 new, -0 gone)');
+    expect(first.stdout).toContain('acas: 1 key from 1 row (+1 new)');
+    expect(second.stdout).toContain('acas: 1 key from 1 row (+0 new)');
     expect(reads(folder.store)).toBe(before);
   });
 
@@ -349,8 +351,8 @@ describe('denylist changes and text scanned before them', () => {
     await started(folder);
     const before = await sent(folder, ASPIRIN);
 
-    // Act: the list is imported again without aspirin.
-    await denylist(folder)('add', input(folder, 'reg.smi', CAFFEINE), '--name', 'reg');
+    // Act: the list is replaced by one without aspirin.
+    await denylist(folder)('add', input(folder, 'reg.smi', CAFFEINE), '--name', 'reg', '--replace');
     const after = await sent(folder, ASPIRIN);
 
     // Assert
@@ -392,5 +394,66 @@ describe('denylist changes and text scanned before them', () => {
     expect([first.includes(ASPIRIN), second.includes(ASPIRIN)]).toEqual([false, false]);
     expect(parses).toBeGreaterThan(0);
     expect(counts.getMol).toBe(parses);
+  });
+});
+
+// E7 (#126): appending through the running proxy.
+describe('denylist append through the running proxy', () => {
+  test('appends and replaces over the control socket, in use on the next request (7)', async () => {
+    // Assemble
+    const { folder } = await folderWith({ reg: [ASPIRIN_KEY] });
+    await started(folder);
+    const before = reads(folder.store);
+    const run = denylist(folder);
+
+    // Act: add caffeine to the list, then replace the list with caffeine alone.
+    const appended = await run('add', input(folder, 'tonight.smi', CAFFEINE), '--name', 'reg');
+    const both = [await sent(folder, ASPIRIN), await sent(folder, CAFFEINE)];
+    const replaced = await run(
+      'add',
+      input(folder, 'full.smi', CAFFEINE),
+      '--name',
+      'reg',
+      '--replace',
+    );
+    const after = [await sent(folder, ASPIRIN), await sent(folder, CAFFEINE)];
+
+    // Assert: no key read, and each change in use on the very next request.
+    expect(appended.stdout).toContain(
+      'reg: 2 keys from 1 row (+1 new)\nthe running proxy uses it now: 2 keys listed',
+    );
+    expect(both.map((body, i) => body.includes([ASPIRIN, CAFFEINE][i] ?? ''))).toEqual([
+      false,
+      false,
+    ]);
+    expect(replaced.stdout).toContain('reg: 1 key from 1 row (+0 new, -1 gone)');
+    expect(after.map((body, i) => body.includes([ASPIRIN, CAFFEINE][i] ?? ''))).toEqual([
+      true,
+      false,
+    ]);
+    expect(reads(folder.store)).toBe(before);
+  });
+
+  test('has an older proxy refuse an append rather than read it as a replace (8)', () => {
+    // Assemble: an append as the CLI sends it, and the op names a proxy from before #126 knew.
+    const append = JSON.stringify({
+      op: 'denylist-append',
+      name: 'reg',
+      blocks: [ASPIRIN_KEY],
+      rows: 1,
+    });
+    const known = new Set(['status', 'denylist-write', 'denylist-remove']);
+
+    // Act
+    const parsed = parseRequest(append);
+
+    // Assert: append is its own op, which an older proxy's parser refuses as unknown (its
+    // "unknown op" test above), and never the replace op.
+    expect(parsed).toEqual({ op: 'denylist-append', name: 'reg', blocks: [ASPIRIN_KEY], rows: 1 });
+    expect(known.has('op' in parsed ? parsed.op : '')).toBe(false);
+    expect(parseRequest(append.replace('denylist-append', 'denylist-merge'))).toEqual({
+      ok: false,
+      error: 'not a control request',
+    });
   });
 });

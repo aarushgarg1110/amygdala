@@ -133,9 +133,17 @@ export interface Written {
   readonly gone: number;
 }
 
+/** How a write meets a list of the same name: add to it (the default, #126), or swap it whole. */
+export type WriteMode = 'append' | 'replace';
+
+/** Whether `detector` has a list called `name` in the data folder `dir`. */
+export const listExists = (dir: string, detector: string, name: string): boolean =>
+  existsSync(fileOf(dir, detector, name));
+
 /**
- * Writes the list `name` of `detector` from InChIKey first blocks, replacing any list of that
- * name in one step: a temporary file, then a rename.
+ * Writes the list `name` of `detector` from InChIKey first blocks. `append` adds them to any list
+ * of that name and removes nothing, so an import of only new rows can never shrink it; `replace`
+ * swaps the list whole. Either way in one step: a temporary file, then a rename.
  */
 export function writeList(
   dir: string,
@@ -143,15 +151,29 @@ export function writeList(
   name: string,
   list: { readonly key: Uint8Array; readonly blocks: ReadonlySet<string>; readonly rows: number },
   now: Date,
+  mode: WriteMode,
 ): Written {
   const file = fileOf(dir, detector, name);
   const folder = folderOf(dir, detector);
   mkdirSync(folder, { recursive: true, mode: FOLDER_MODE });
   chmodSync(folder, FOLDER_MODE);
-  const before = new Set(existsSync(file) ? readList(file, name).digests : []);
-  const digests = [...new Set([...list.blocks].map((block) => denylistDigest(list.key, block)))];
-  digests.sort();
-  const header = `# amygdala denylist v1 kind=smiles scheme=inchikey14 check=${keyCheck(list.key)} rows=${String(list.rows)} keys=${String(digests.length)} added=${now.toISOString()}`;
+  const existing = existsSync(file) ? readList(file, name) : undefined;
+  const before = new Set(existing?.digests ?? []);
+  const fresh = new Set([...list.blocks].map((block) => denylistDigest(list.key, block)));
+  let rows = list.rows;
+  if (mode === 'append' && existing !== undefined) {
+    if (existing.info.check !== keyCheck(list.key)) {
+      throw new DenylistError(`${file} was made with another key: import it with --replace`);
+    }
+    // Nothing new: the file stays as it was, its date included.
+    if ([...fresh].every((digest) => before.has(digest))) {
+      return { keys: before.size, added: 0, gone: 0 };
+    }
+    for (const digest of before) fresh.add(digest);
+    rows += existing.info.rows;
+  }
+  const digests = [...fresh].sort();
+  const header = `# amygdala denylist v1 kind=smiles scheme=inchikey14 check=${keyCheck(list.key)} rows=${String(rows)} keys=${String(digests.length)} added=${now.toISOString()}`;
   const temporary = `${file}.tmp`;
   rmSync(temporary, { force: true });
   writeFileSync(temporary, `${[header, ...digests].join('\n')}\n`, { mode: FILE_MODE });
