@@ -197,6 +197,46 @@ describe('recording (R1)', () => {
     expect(outcome).toBe('cut off');
   });
 
+  test('keeps running and drops a late reply when the client hung up first (#120)', async () => {
+    // Arrange: the upstream answers only once released, after the client has gone, as a claude -p
+    // that exits between turns leaves one of its requests waiting.
+    let arrived: () => void = () => undefined;
+    const seen = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const up = await upstream((request, response) => {
+      if (request.url === '/late') {
+        arrived();
+        void held.then(() => response.end('too late'));
+      } else response.end('ok');
+    });
+    const started = await recorder(up.port);
+    const first = await overConnect(started);
+
+    // Act: send, wait for the upstream to have it, hang up, then let the upstream answer.
+    first.write(`GET /late HTTP/1.1\r\nhost: ${HOST}\r\n\r\n`);
+    await seen;
+    first.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const { reply, body } = await send(await overConnect(started), {
+      method: 'GET',
+      path: '/next',
+    });
+
+    // Assert: the recorder still answers, and both requests are saved.
+    expect([reply.statusCode, body.toString()]).toEqual([200, 'ok']);
+    expect(readRecording(started.dir).requests.map((request) => request.url)).toEqual([
+      '/late',
+      '/next',
+    ]);
+  });
+
   test('refuses a saved file that is not a saved request', () => {
     const dir = mkdtempSync(join(tmpdir(), 'amyg-rec-'));
     CLEANUP.push(() => {

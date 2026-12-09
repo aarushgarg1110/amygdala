@@ -118,6 +118,13 @@ export async function startRecorder(options: RecorderOptions): Promise<Recorder>
         headers: withoutHopByHop(saved.headers),
       });
       upstream.on('response', (reply) => {
+        // A client gone before the upstream answered (a claude -p that exited between turns,
+        // #120): drop the reply, since piping into a destroyed response throws and would end the
+        // recorder. Checked when the reply arrives, so no ordering of close events can slip past.
+        if (response.destroyed) {
+          reply.resume();
+          return;
+        }
         response.writeHead(Number(reply.statusCode), withoutHopByHop(pairsOf(reply.rawHeaders)));
         pipeline(reply, response, () => undefined);
       });
