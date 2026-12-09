@@ -111,3 +111,10 @@ describe('session note', () => {
     expect(run(['note', '--bogus'], { ...depsFor(new MemoryStore()), env: {} }).exitCode).toBe(2);
   });
 });
+
+// E5 (#121): exact restore with a shared start. Rows are #121's.
+describe('session note on shared starts', () => {
+  test.todo(
+    'says a shared prefix and the same first 7 characters mean one value written two ways (11)',
+  );
+});

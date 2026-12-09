@@ -69,3 +69,13 @@ describe('placeholderFor', () => {
     );
   });
 });
+
+// E5 (#121): exact restore with a shared start. Rows are #121's.
+describe('placeholder from the value and the spelling', () => {
+  test.todo('makes PREFIX_ plus 12 base32 characters (9)');
+  test.todo(
+    'shares the first 7 characters between two spellings of one value, and not the last 5 (1, 3)',
+  );
+  test.todo('gives the same text the same placeholder every time, under one key (5)');
+  test.todo('refuses an empty value or an empty text');
+});

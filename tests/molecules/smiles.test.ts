@@ -417,3 +417,12 @@ describe('smiles detector with CXSMILES blocks', () => {
     ]);
   });
 });
+
+// E5 (#121): structures restore exactly as written, spellings sharing a start.
+describe('smiles detector with exact spellings', () => {
+  test.todo(
+    'gives two spellings of aspirin placeholders sharing 7 characters, each restored as written (1)',
+  );
+  test.todo('gives stereo forms and salts different starts (6)');
+  test.todo('gives a CXSMILES its own start, keyed as written (7)');
+});

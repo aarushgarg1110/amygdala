@@ -221,3 +221,14 @@ describe('restoreText', () => {
     );
   });
 });
+
+// E5 (#121): exact restore with a shared start. Rows are #121's.
+describe('tokenizing spellings', () => {
+  test.todo("gives an Edit quoting the second spelling's placeholder that spelling back (2)");
+  test.todo(
+    'gives CUST-0001 and cust-0001 a shared start under ignore_case, each restored as written (3)',
+  );
+  test.todo('gives an ID pattern without ignore_case one 12-character placeholder per value (4)');
+  test.todo("keys two detectors' overlapping matches on the merged text (8)");
+  test.todo('leaves a shortened placeholder as written');
+});

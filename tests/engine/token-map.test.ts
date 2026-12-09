@@ -113,3 +113,9 @@ describe('TokenMap', () => {
     );
   });
 });
+
+// E5 (#121): exact restore with a shared start. Rows are #121's.
+describe('token map with exact spellings', () => {
+  test.todo('restores each spelling of one value as written (1, 2)');
+  test.todo('still refuses two different texts that produce one placeholder (10)');
+});

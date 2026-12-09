@@ -141,3 +141,8 @@ describe('own-key detector', () => {
     expect(new Set(placeholders)).toEqual(new Set([PLACEHOLDER]));
   });
 });
+
+// E5 (#121): the key's forms under exact restore.
+describe('own-key detector with exact spellings', () => {
+  test.todo('gives every form of the key a shared start, and the request is still blocked');
+});
