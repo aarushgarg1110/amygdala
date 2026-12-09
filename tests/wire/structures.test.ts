@@ -240,3 +240,9 @@ describe('structure wire test with a CXSMILES canary', () => {
     expect(structurePlan('cx').listed).not.toContain(cx?.listed);
   });
 });
+
+// D3 (#120): the structure prompt in two turns.
+describe('structure wire test in two turns', () => {
+  test.todo('puts only the history structure in turn 1 and the other steps in turn 2 (1, 2)');
+  test.todo('plans the history route in both modes (4)');
+});

@@ -452,3 +452,16 @@ describe('the resume verdict', () => {
     );
   });
 });
+
+// D3 (#120): judging two-turn runs. Rows are #120's.
+describe('verdict on two-turn runs', () => {
+  test.todo(
+    'expects history at assistant text in thread mode too, and write only in full-history (3, 4)',
+  );
+  test.todo(
+    "treats the on-run's history route as happened only with a placeholder at assistant text (5)",
+  );
+  test.todo("judges every turn's replies together and notes a repair turn (7)");
+  test.todo('names the values still missing after the repair turn as INVALID (7)');
+  test.todo('reports a LEAK whatever the replies hold (8)');
+});
