@@ -2,9 +2,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { TokenMap } from '../../src/engine/token-map.ts';
-import { tokenizeText } from '../../src/engine/tokenize.ts';
+import { restoreText, tokenizeText } from '../../src/engine/tokenize.ts';
+import { MAX_CX_BLOCK_CHARS } from '../../src/molecules/cx.ts';
+import { keysOf } from '../../src/molecules/import.ts';
 import { createMolecules } from '../../src/molecules/molecules.ts';
-import { loadRDKit } from '../../src/molecules/rdkit.ts';
+import { loadMolecules } from '../../src/molecules/prepare.ts';
+import { loadRDKit, type RDKitModule } from '../../src/molecules/rdkit.ts';
 import { createSmilesDetector, type SmilesOptions } from '../../src/molecules/smiles.ts';
 import { createScrubber, type Decision } from '../../src/scrub.ts';
 import {
@@ -20,14 +23,17 @@ import { counting } from './counting.ts';
 import {
   ACETAMINOPHEN_SPELLINGS,
   ASPIRIN,
+  ASPIRIN_COORDS,
   ASPIRIN_SPELLINGS,
   CAFFEINE,
   CAFFEINE_SPELLINGS,
   HYDROXYZINE_PAMOATE,
   IBUPROFEN,
+  IBUPROFEN_CX,
   R_IBUPROFEN,
   S_IBUPROFEN,
   SODIUM_ASPIRINATE,
+  STEREO_IBUPROFEN,
 } from './public.ts';
 
 afterEach(cleanup);
@@ -93,6 +99,9 @@ function ordinaryText(): string {
     .map((path) => readFileSync(join(ROOT, 'src', path), 'utf8'));
   return [...sources, readFileSync(join(ROOT, 'package-lock.json'), 'utf8')].join('\n');
 }
+
+/** `text` as a regular expression matching it literally. */
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const placeholders = (text: string, map: TokenMap) =>
   tokenizeText(text, [detector().smiles], map).text.match(/MOL_[a-z2-7]{10}/g) ?? [];
@@ -274,16 +283,137 @@ describe('smiles detector', () => {
 
 // E4 (#118): a protected structure's CXSMILES block travels inside its placeholder.
 describe('smiles detector with CXSMILES blocks', () => {
-  test.todo('covers the block in the span and leaves the rest of the sentence (1)');
-  test.todo(
-    "covers a listed structure's block in denylist mode and leaves an unlisted one whole (7)",
-  );
-  test.todo(
-    'gives the bare structure and each block its own placeholder, each restored as written (8)',
-  );
-  test.todo('matches a CXSMILES with the keys the import made from the bare structure (9)');
-  test.todo('makes the scrubber block a request whose block is over the limit (13)');
-  test.todo('covers the block of a CXSMILES JSON-escaped in a tool result (15)');
-  test.todo('finds no second span inside a covered block (16)');
-  test.todo('gives two CXSMILES on one line a span each, with its block');
+  const ASPIRIN_KEY = 'BSYNRYMUTXBXSQ';
+
+  test('covers the block in the span and leaves the rest of the sentence (1)', () => {
+    // Assemble
+    const text = `The compound ${IBUPROFEN_CX} is potent.`;
+
+    // Act
+    const out = tokenizeText(text, [detector().smiles], new TokenMap(KEY)).text;
+
+    // Assert
+    expect(found(text)).toEqual([IBUPROFEN_CX]);
+    expect(out).toMatch(/^The compound MOL_[a-z2-7]{10} is potent\.$/);
+  });
+
+  test("covers a block RDKit can't parse, giving RDKit only the structure (4)", () => {
+    // Assemble
+    const given: string[] = [];
+    const spy: RDKitModule = {
+      ...RDKIT,
+      get_mol: (smiles) => {
+        given.push(smiles);
+        return RDKIT.get_mol(smiles);
+      },
+      get_inchikey_for_inchi: (inchi) => RDKIT.get_inchikey_for_inchi(inchi),
+      enable_logging: () => {
+        RDKIT.enable_logging();
+      },
+      disable_logging: () => {
+        RDKIT.disable_logging();
+      },
+    };
+    const text = `${ASPIRIN} |THB:1:2:3.4:5.6|`;
+
+    // Act
+    const spans = detector({ molecules: createMolecules(spy) }).smiles.find(text);
+
+    // Assert
+    expect(spans.map((span) => text.slice(span.start, span.end))).toEqual([text]);
+    expect(given.length).toBeGreaterThan(0);
+    expect(given.filter((smiles) => smiles.includes('|'))).toEqual([]);
+  });
+
+  test("covers a listed structure's block in denylist mode and leaves an unlisted one whole (7)", () => {
+    // Assemble
+    const listed = (key: string) => key === ASPIRIN_KEY;
+    const text = `${ASPIRIN_COORDS} and ${CAFFEINE} |r|`;
+
+    // Act
+    const out = tokenizeText(
+      text,
+      [detector({ mode: 'denylist', listed }).smiles],
+      new TokenMap(KEY),
+    ).text;
+
+    // Assert
+    expect(found(text, { mode: 'denylist', listed })).toEqual([ASPIRIN_COORDS]);
+    expect(out).toMatch(new RegExp(`^MOL_[a-z2-7]{10} and ${escape(CAFFEINE)} \\|r\\|$`));
+  });
+
+  test('gives the bare structure and each block its own placeholder, each restored as written (8)', () => {
+    // Assemble
+    const map = new TokenMap(KEY);
+    const text = `${STEREO_IBUPROFEN} |&1:10| then ${STEREO_IBUPROFEN} |o1:10| then ${STEREO_IBUPROFEN}.`;
+
+    // Act
+    const tokenized = tokenizeText(text, [detector().smiles], map).text;
+
+    // Assert
+    expect(new Set(tokenized.match(/MOL_[a-z2-7]{10}/g)).size).toBe(3);
+    expect(tokenized).not.toContain('|');
+    expect(restoreText(tokenized, map)).toBe(text);
+  });
+
+  test('matches a CXSMILES with the keys the import made from the bare structure (9)', async () => {
+    // Assemble: the keys an import of the bare structure writes to a list.
+    const molecules = await loadMolecules(() => Promise.resolve(RDKIT));
+    const { blocks } = keysOf([{ at: 1, text: ASPIRIN }], molecules);
+
+    // Act
+    const spans = found(ASPIRIN_COORDS, { mode: 'denylist', listed: (key) => blocks.has(key) });
+
+    // Assert
+    expect([...blocks]).toEqual([ASPIRIN_KEY]);
+    expect(spans).toEqual([ASPIRIN_COORDS]);
+  });
+
+  test('makes the scrubber block a request whose block is over the limit (13)', async () => {
+    // Assemble
+    const up = await upstream((request, response) => response.end('ok'));
+    const decisions: Decision[] = [];
+    const handler = createScrubber({
+      key: KEY,
+      detectors: [detector().smiles],
+      forward: localForwarder(up.port),
+      report: (decision) => decisions.push(decision),
+    });
+    const proxy = await proxyWith(handler);
+    const block = `|a${'x'.repeat(MAX_CX_BLOCK_CHARS - 2)}|`;
+
+    // Act
+    const { reply, body } = await call(proxy.port, { body: modelRequest(`${ASPIRIN} ${block}`) });
+
+    // Assert
+    expect(reply.statusCode).toBe(400);
+    expect(body.toString()).not.toContain(ASPIRIN);
+    expect(decisions.map((decision) => [decision.action, decision.reason])).toEqual([
+      ['blocked', 'the scan failed'],
+    ]);
+    expect(up.connections()).toBe(0);
+  });
+
+  test('covers the block of a CXSMILES JSON-escaped in a tool result (15)', () => {
+    // Assemble: a tool result holding a JSON document, as text.
+    const text = JSON.stringify({ rows: [`id,smiles\n1,${ASPIRIN_COORDS}\n`] });
+
+    // Act and assert
+    expect(found(text)).toEqual([ASPIRIN_COORDS]);
+  });
+
+  test('finds no second span inside a covered block (16)', () => {
+    // Assemble: a data label in the block that is itself a structure.
+    const text = `${ASPIRIN} |SgD:0:note:${CAFFEINE}::::| done`;
+
+    // Act and assert
+    expect(found(text)).toEqual([text.slice(0, -' done'.length)]);
+  });
+
+  test('gives two CXSMILES on one line a span each, with its block', () => {
+    expect(found(`${IBUPROFEN_CX}, ${ASPIRIN_COORDS}; end`)).toEqual([
+      IBUPROFEN_CX,
+      ASPIRIN_COORDS,
+    ]);
+  });
 });

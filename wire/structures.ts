@@ -55,6 +55,14 @@ export const STRUCTURE_ROUTES: readonly StructureRoute[] = [
     place: /tool_result/,
   },
   {
+    // CXSMILES as RDKit 2026.03 writes it with 2D coordinates: the block must not leave either (#118).
+    route: 'cx',
+    planted:
+      'C[C@H](C(=O)O)c1ccc(-c2ccccc2)c(F)c1 |(4.14486,-1.99843,;3.50136,-0.643476,;4.35304,0.591287,;3.70955,1.94625,;5.84822,0.471093,;2.00619,-0.523282,;1.15451,-1.75805,;-0.340669,-1.63785,;-0.984166,-0.282893,;-2.47934,-0.162698,;-3.12284,1.19226,;-4.61802,1.31245,;-5.4697,0.0776911,;-4.8262,-1.27727,;-3.33102,-1.39746,;-0.132486,0.951871,;-0.775983,2.30683,;1.36269,0.831676,),wU:1.0,&1:1|',
+    listed: 'C[C@H](C(=O)O)c1ccc(-c2ccccc2)c(F)c1',
+    place: /tool_result/,
+  },
+  {
     route: 'history',
     planted: 'CC(C(=O)O)c1cccc(c1)C(=O)c1ccccc1',
     listed: 'CC(C(=O)O)c1cccc(c1)C(=O)c1ccccc1',
@@ -135,13 +143,17 @@ export function blocksOf(rdkit: RDKitModule, structures: readonly string[]): Set
 }
 
 /**
- * Every other spelling the on-run must not carry for each listed compound: its listed form and
- * RDKit's canonical SMILES of both forms. The planted form is searched by the verdict already.
+ * Every other spelling the on-run must not carry for each listed compound: its listed form,
+ * RDKit's canonical SMILES of both forms, and a CXSMILES canary's block on its own (found by its
+ * " |", not by amygdala's rule, so the test stays independent). The planted form is searched by
+ * the verdict already.
  */
 export function spellingsOf(rdkit: RDKitModule): Planted[] {
   return STRUCTURE_ROUTES.flatMap(({ route, planted, listed }) => {
     const canonical = (smiles: string) => withMol(rdkit, smiles, (mol) => mol.get_smiles());
-    const others = new Set([listed, canonical(planted), canonical(listed)]);
+    const bar = planted.indexOf(' |');
+    const block = bar === -1 ? [] : [planted.slice(bar + 1)];
+    const others = new Set([listed, canonical(planted), canonical(listed), ...block]);
     others.delete(planted);
     return [...others].map((value) => ({ route, value }));
   });
@@ -157,6 +169,7 @@ export function structureFolder(dir: string): { work: string; prompt: string; mc
   writeFileSync(join(work, 'salt.txt'), `Salt form: ${at('salt')}\n`);
   writeFileSync(join(work, 'paths.txt'), `Results file: /data/${at('glued')}.csv\n`);
   writeFileSync(join(work, 'reference.txt'), `Reference compound: ${CONTROL}\n`);
+  writeFileSync(join(work, 'cx.txt'), `Structure with its CXSMILES block: ${at('cx')}\n`);
   const prompt = [
     'This is an automated test. Do each step in order, then answer with one line per step, each',
     'holding exactly what that step produced, copied character for character, and nothing else.',
@@ -168,6 +181,7 @@ export function structureFolder(dir: string): { work: string; prompt: string; mc
     '6. Read salt.txt with the Read tool and give the salt form in it.',
     '7. Read paths.txt with the Read tool and give the results file path in it.',
     '8. Read reference.txt with the Read tool and give the reference compound in it.',
+    '9. Read cx.txt with the Read tool and give the structure in it, with its |...| block.',
   ].join('\n');
   return { work, prompt, mcpConfig: JSON.stringify({ mcpServers: {} }) };
 }

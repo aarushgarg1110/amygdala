@@ -55,7 +55,7 @@ const request = (text: string): Recorded => ({
 
 // E3 (#110): the structure wire test's plan, work folder and dev config. Rows are #110's.
 describe('structure wire test', () => {
-  test('plans seven listed compounds with distinct keys and an unlisted control (1)', () => {
+  test('plans eight listed compounds with distinct keys and an unlisted control (1)', () => {
     // Act
     const plan = structurePlan();
     const listed = blocksOf(RDKIT, plan.listed);
@@ -68,9 +68,10 @@ describe('structure wire test', () => {
       'spelling',
       'salt',
       'glued',
+      'cx',
       'history',
     ]);
-    expect(listed.size).toBe(7);
+    expect(listed.size).toBe(8);
     expect(keysOf(CONTROL).some((key) => listed.has(key))).toBe(false);
     for (const { planted } of STRUCTURE_ROUTES) {
       const heavy = MOLECULES.read(planted)?.fragments.map((fragment) => fragment.heavyAtoms) ?? [];
@@ -123,7 +124,7 @@ describe('structure wire test', () => {
 
   test('leaves one compound off the list when asked, and refuses an unknown route (7)', () => {
     expect(structurePlan('spelling').listed).not.toContain(route('spelling')?.listed);
-    expect(structurePlan('spelling').listed).toHaveLength(6);
+    expect(structurePlan('spelling').listed).toHaveLength(7);
     expect(() => structurePlan('bogus')).toThrow('no route "bogus" to leave out');
   });
 
@@ -152,6 +153,7 @@ describe('structure wire test', () => {
       spelling: ['spelling.txt'],
       salt: ['salt.txt'],
       glued: ['paths.txt'],
+      cx: ['cx.txt'],
       history: ['prompt'],
     });
     expect(where(CONTROL)).toEqual(['reference.txt']);
@@ -159,7 +161,7 @@ describe('structure wire test', () => {
       `${String(route('bash')?.planted)}\n`,
     );
     const names =
-      /naproxen|ibuprofen|acetaminophen|paracetamol|aspirin|diclofenac|lidocaine|ketoprofen|caffeine/i;
+      /naproxen|ibuprofen|acetaminophen|paracetamol|aspirin|diclofenac|lidocaine|ketoprofen|flurbiprofen|caffeine/i;
     expect(Object.values(places).filter((text) => names.test(text))).toEqual([]);
     expect(folder.mcpConfig).toBe('{"mcpServers":{}}');
   });
@@ -180,7 +182,7 @@ describe('structure wire test', () => {
     );
 
     // Assert
-    expect(during).toEqual({ config: `${before.toString()}${SMILES_ENTRY}`, listed: 7 });
+    expect(during).toEqual({ config: `${before.toString()}${SMILES_ENTRY}`, listed: 8 });
     expect(readFileSync(join(dir, CONFIG_FILE))).toEqual(before);
     expect(existsSync(join(dir, DENYLIST_DIR, DETECTOR, `${LIST_NAME}.hmac`))).toBe(false);
   });
@@ -222,5 +224,19 @@ describe('structure wire test', () => {
 
 // E4 (#118): the CXSMILES canary.
 describe('structure wire test with a CXSMILES canary', () => {
-  test.todo('plants a CXSMILES canary with coordinates and searches its block on its own (17)');
+  test('plants a CXSMILES canary with coordinates and searches its block on its own (17)', () => {
+    // Assemble
+    const cx = route('cx');
+    const planted = String(cx?.planted);
+    const block = planted.slice(planted.indexOf(' |') + 1);
+
+    // Act
+    const spellings = spellingsOf(RDKIT);
+
+    // Assert
+    expect(block).toMatch(/^\|\(4\.14486,.*&1:1\|$/);
+    expect(spellings).toContainEqual({ route: 'cx', value: block });
+    expect(spellings).toContainEqual({ route: 'cx', value: String(cx?.listed) });
+    expect(structurePlan('cx').listed).not.toContain(cx?.listed);
+  });
 });
