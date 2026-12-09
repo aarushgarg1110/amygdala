@@ -36,6 +36,19 @@ const SWITCHES = {
 export const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 /**
+ * The settings a protected session starts with: the switches, and a SessionStart hook that tells
+ * the model what its placeholders are (#112; probe P1: a hook's printed text reaches the model, and
+ * it runs beside the user's own SessionStart hooks).
+ */
+export function claudeSettings({ dir, node, entry }: Pick<ShellTarget, 'dir' | 'node' | 'entry'>) {
+  const note = `AMYGDALA_DIR=${quoted(dir)} ${quoted(node)} ${quoted(entry)} note`;
+  return {
+    ...CLAUDE_SETTINGS,
+    hooks: { SessionStart: [{ hooks: [{ type: 'command', command: note }] }] },
+  };
+}
+
+/**
  * The line for ~/.zshrc or ~/.bashrc. The refusing claude comes first, so it stays when amygdala
  * can't run at all (not found, a crash); a working shell-init replaces it.
  */
@@ -124,7 +137,7 @@ ${bedrockCase(bedrock, join(dir, CONFIG_FILE))}
     printf '%s\\n' ${quoted(notRunning)} >&2
     return 1
   fi
-  env ${unset} ${set} claude --settings ${quoted(JSON.stringify(CLAUDE_SETTINGS))} "$@"
+  env ${unset} ${set} claude --settings ${quoted(JSON.stringify(claudeSettings({ dir, node, entry })))} "$@"
 }
 `;
 }

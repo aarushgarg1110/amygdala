@@ -17,6 +17,7 @@ import { addList, ImportError, listLists, removeNamed } from './molecules/import
 import { SmilesError } from './molecules/prepare.ts';
 import type { RDKitModule } from './molecules/rdkit.ts';
 import { FORMATS, formatOf, InputError, type Format } from './molecules/rows.ts';
+import { sessionNote } from './note.ts';
 import { runProcess } from './process.ts';
 import { refusingFunction, SHELLS, setupLine, shellFunction } from './shell.ts';
 import { queryStatus, serve, ServeError, type Running, type Status } from './serve.ts';
@@ -120,6 +121,7 @@ Commands:
   serve      Run the proxy in this terminal until Ctrl-C (start runs this for you)
   shell-init Print the claude function for zsh or bash; add this line to ~/.zshrc:
              ${setupLine('zsh')}
+  note       Print what a protected session is told about its placeholders (claude runs it)
   denylist   The structures denylist mode protects, as keyed hashes only:
              add <file | -> [--name N] [--format smi|csv|tsv|sdf] [--column C] [--skip-bad]
              list
@@ -160,6 +162,7 @@ export function run(args: readonly string[], deps: Deps = realDeps()): Outcome {
     return { exitCode: 0, stdout: `${packageVersion()}\n`, stderr: '' };
   }
   if (command === 'init') return runInit(rest, deps);
+  if (command === 'note') return runNote(rest, deps);
   return {
     exitCode: EXIT_USAGE,
     stdout: '',
@@ -320,6 +323,19 @@ function runShellInit(options: readonly string[], deps: MainDeps): Outcome {
       stdout: refusingFunction(reason),
       stderr: `amygdala shell-init: ${reason}\n`,
     };
+  }
+}
+
+/** `note`: what a protected session is told at its start; the claude function's hook runs it. */
+function runNote(options: readonly string[], deps: Deps): Outcome {
+  const [option] = options;
+  if (option !== undefined) return unknownOption('note', option);
+  try {
+    return { exitCode: 0, stdout: sessionNote(loadConfig(dataDir(deps.env))), stderr: '' };
+  } catch (error) {
+    const reason = refusalOf(error);
+    if (reason === undefined) throw error;
+    return { exitCode: EXIT_FAILURE, stdout: '', stderr: `amygdala note: ${reason}\n` };
   }
 }
 
