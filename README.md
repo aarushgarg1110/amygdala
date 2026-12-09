@@ -110,18 +110,20 @@ Export your compounds and add them:
 amygdala denylist add compounds.csv              # a CSV with a smiles column (or --column NAME)
 amygdala denylist add compounds.sdf
 amygdala denylist add - --format smi < list.smi  # one SMILES per line, from a pipe
+amygdala denylist add all.csv --name compounds --replace  # swap the whole list
 amygdala denylist list                           # lists and counts, never a structure
 amygdala denylist remove compounds
 ```
 
 The list stores keyed hashes only, never a structure. A row that can't be protected (one RDKit can't
 read, with no InChIKey, or under 8 heavy atoms) stops the import, naming its line; `--skip-bad`
-imports the rest. Re-importing a name replaces that list in one step, and an empty or failed import
-leaves it as it was. While amygdala runs, a change takes effect on the next request with no password
-dialog, so a scheduled job can refresh a list from your registry:
+imports the rest. Importing into a list that exists adds to it and removes nothing, so an import of
+only what is new can never shrink it; `--replace` swaps the whole list in one step. An empty or failed
+import leaves a list as it was. While amygdala runs, a change takes effect on the next request with no
+password dialog, so a scheduled job can add what your registry registered since its last run:
 
 ```bash
-your-registry-export | amygdala denylist add - --name registry --format smi
+your-registry-export --since yesterday | amygdala denylist add - --name registry --format smi
 ```
 
 ## Commands

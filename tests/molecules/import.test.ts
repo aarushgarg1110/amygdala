@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { CONFIG_FILE } from '../../src/config.ts';
 import { loadKey } from '../../src/key.ts';
-import { DENYLIST_DIR, readDenylist } from '../../src/molecules/denylist.ts';
+import { DENYLIST_DIR, readDenylist, writeList } from '../../src/molecules/denylist.ts';
 import { prepareSmiles } from '../../src/molecules/prepare.ts';
 import { loadRDKit } from '../../src/molecules/rdkit.ts';
 import { rowsOf } from '../../src/molecules/rows.ts';
@@ -92,7 +92,7 @@ describe('denylist add, list and remove', () => {
     // Assert
     expect(outcome).toEqual({
       exitCode: 0,
-      stdout: expect.stringContaining('compounds: 2 keys from 4 rows (+2 new, -0 gone)') as unknown,
+      stdout: expect.stringContaining('compounds: 2 keys from 4 rows (+2 new)') as unknown,
       stderr: '',
     });
     expect(
@@ -298,24 +298,27 @@ describe('denylist add, list and remove', () => {
   test.each([
     ['an empty input', '', []],
     ['only bad rows', 'C1CCCCCCCC\nCCO\n', ['--skip-bad']],
-  ])('leaves an existing list unchanged on %s (6)', async (label, content, options) => {
-    // Assemble
-    const { folder, denylist, input } = await folderWithSmiles();
-    await denylist('add', input('acas.smi', ASPIRIN));
-    const before = readFileSync(listFile(folder, 'acas'));
+  ])(
+    'leaves an existing list unchanged on %s with --replace (6)',
+    async (label, content, options) => {
+      // Assemble
+      const { folder, denylist, input } = await folderWithSmiles();
+      await denylist('add', input('acas.smi', ASPIRIN));
+      const before = readFileSync(listFile(folder, 'acas'));
 
-    // Act
-    const outcome = await denylist('add', input('acas.smi', content), ...options);
+      // Act
+      const outcome = await denylist('add', input('acas.smi', content), ...options, '--replace');
 
-    // Assert
-    expect([outcome.exitCode, outcome.stderr]).toEqual([
-      1,
-      'amygdala denylist: no structures to import: nothing written, any list "acas" unchanged\n',
-    ]);
-    expect(readFileSync(listFile(folder, 'acas'))).toEqual(before);
-  });
+      // Assert
+      expect([outcome.exitCode, outcome.stderr]).toEqual([
+        1,
+        'amygdala denylist: no structures to import: nothing written, any list "acas" unchanged\n',
+      ]);
+      expect(readFileSync(listFile(folder, 'acas'))).toEqual(before);
+    },
+  );
 
-  test('replaces a list on re-import and reports what changed (7)', async () => {
+  test('replaces a list on re-import with --replace and reports what changed (7)', async () => {
     // Assemble
     const { denylist, input } = await folderWithSmiles();
     await denylist('add', input('first.smi', `${ASPIRIN}\n${CAFFEINE}`), '--name', 'acas');
@@ -326,6 +329,7 @@ describe('denylist add, list and remove', () => {
       input('second.smi', `${ASPIRIN}\n${IBUPROFEN}`),
       '--name',
       'acas',
+      '--replace',
     );
 
     // Assert
@@ -484,13 +488,120 @@ type Run = (...args: string[]) => ReturnType<typeof main>;
 
 // E7 (#126): add to an existing list by default; --replace swaps it. Rows are #126's.
 describe('denylist add appends by default', () => {
-  test.todo('adds keys to an existing list and removes none (1)');
-  test.todo('rewrites nothing when the rows are already listed (2)');
-  test.todo('swaps the whole list with --replace and reports what went (3)');
-  test.todo('creates a list that does not exist (4)');
-  test.todo('refuses to add to a list made with another key, pointing at --replace (5)');
-  test.todo(
-    'keeps the list for empty input, and refuses empty input with --replace or no list (6)',
-  );
-  test.todo('documents append as the default and --replace in --help (9)');
+  test('adds keys to an existing list and removes none (1)', async () => {
+    // Assemble
+    const { folder, denylist, input } = await folderWithSmiles();
+    await denylist('add', input('first.smi', `${ASPIRIN}\n${CAFFEINE}`), '--name', 'reg');
+
+    // Act: tonight's rows hold one new compound and not the old ones.
+    const outcome = await denylist('add', input('tonight.smi', IBUPROFEN), '--name', 'reg');
+
+    // Assert
+    expect(outcome.stdout).toContain('reg: 3 keys from 1 row (+1 new)');
+    expect(await protectedIn(folder, [ASPIRIN, CAFFEINE, IBUPROFEN])).toEqual([true, true, true]);
+    expect(readFileSync(listFile(folder, 'reg'), 'utf8')).toMatch(/ rows=3 keys=3 /);
+  });
+
+  test('rewrites nothing when the rows are already listed (2)', async () => {
+    // Assemble
+    const { folder, denylist, input } = await folderWithSmiles();
+    await denylist('add', input('first.smi', ASPIRIN), '--name', 'reg');
+    const before = readFileSync(listFile(folder, 'reg'));
+
+    // Act: another spelling of the same compound.
+    const outcome = await denylist(
+      'add',
+      input('again.smi', String(ASPIRIN_SPELLINGS[1])),
+      '--name',
+      'reg',
+    );
+
+    // Assert: same bytes, header date included.
+    expect(outcome.stdout).toContain('reg: 1 key from 1 row (+0 new)');
+    expect(readFileSync(listFile(folder, 'reg'))).toEqual(before);
+  });
+
+  test('swaps the whole list with --replace and reports what went (3)', async () => {
+    // Assemble
+    const { folder, denylist, input } = await folderWithSmiles();
+    await denylist('add', input('first.smi', `${ASPIRIN}\n${CAFFEINE}`), '--name', 'reg');
+
+    // Act
+    const outcome = await denylist(
+      'add',
+      input('full.smi', IBUPROFEN),
+      '--name',
+      'reg',
+      '--replace',
+    );
+
+    // Assert
+    expect(outcome.stdout).toContain('reg: 1 key from 1 row (+1 new, -2 gone)');
+    expect(await protectedIn(folder, [ASPIRIN, CAFFEINE, IBUPROFEN])).toEqual([false, false, true]);
+  });
+
+  test('creates a list that does not exist (4)', async () => {
+    const { folder, denylist, input } = await folderWithSmiles();
+    const outcome = await denylist('add', input('first.smi', ASPIRIN), '--name', 'fresh');
+    expect([outcome.exitCode, existsSync(listFile(folder, 'fresh'))]).toEqual([0, true]);
+  });
+
+  test('refuses to add to a list made with another key, pointing at --replace (5)', async () => {
+    // Assemble: a list another key made, under the same name.
+    const { folder, denylist, input } = await folderWithSmiles();
+    const other = Uint8Array.from(Array(32).keys(), (i) => 255 - i);
+    writeList(
+      folder.dir,
+      'structure',
+      'reg',
+      { key: other, blocks: new Set(['RYYVLZVUVIJVGH']), rows: 1 },
+      new Date(),
+      'replace',
+    );
+    const before = readFileSync(listFile(folder, 'reg'));
+
+    // Act
+    const added = await denylist('add', input('tonight.smi', ASPIRIN), '--name', 'reg');
+    const replaced = await denylist(
+      'add',
+      input('full.smi', ASPIRIN),
+      '--name',
+      'reg',
+      '--replace',
+    );
+
+    // Assert
+    expect(added.exitCode).toBe(1);
+    expect(added.stderr).toContain('was made with another key: import it with --replace');
+    expect(added.stderr).not.toContain(ASPIRIN);
+    expect(replaced.exitCode).toBe(0);
+    expect(readFileSync(listFile(folder, 'reg'))).not.toEqual(before);
+  });
+
+  test('keeps the list for empty input, and refuses empty input with --replace or no list (6)', async () => {
+    // Assemble
+    const { folder, denylist, input } = await folderWithSmiles();
+    await denylist('add', input('first.smi', ASPIRIN), '--name', 'reg');
+    const before = readFileSync(listFile(folder, 'reg'));
+
+    // Act: a night with nothing new, then the same with --replace, then into no list.
+    const appended = await denylist('add', input('empty.smi', ''), '--name', 'reg');
+    const replaced = await denylist('add', input('empty.smi', ''), '--name', 'reg', '--replace');
+    const missing = await denylist('add', input('empty.smi', ''), '--name', 'none');
+
+    // Assert
+    expect([appended.exitCode, appended.stdout]).toEqual([
+      0,
+      expect.stringContaining('reg: 1 key from 0 rows (+0 new)'),
+    ]);
+    expect([replaced.exitCode, missing.exitCode]).toEqual([1, 1]);
+    expect(readFileSync(listFile(folder, 'reg'))).toEqual(before);
+    expect(existsSync(listFile(folder, 'none'))).toBe(false);
+  });
+
+  test('documents append as the default and --replace in --help (9)', async () => {
+    const folder = await dataFolder();
+    const { stdout } = await main(['--help'], mainDeps(folder));
+    expect(stdout).toContain('[--replace]   adds to list N; --replace swaps the whole list');
+  });
 });

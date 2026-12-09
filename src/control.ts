@@ -12,7 +12,9 @@ const BLOCK = /^[A-Z]{14}$/;
 export type ControlRequest =
   | { readonly op: 'status' }
   | {
-      readonly op: 'denylist-write';
+      // A replace is "denylist-write" and an append its own op (#126): a proxy from before
+      // appends existed refuses one instead of reading it as a replace.
+      readonly op: 'denylist-write' | 'denylist-append';
       readonly name: string;
       readonly blocks: readonly string[];
       readonly rows: number;
@@ -49,7 +51,10 @@ export function parseRequest(line: string): ControlRequest | Refusal {
   }
   if (!isRecord(value) || typeof value.name !== 'string') return refusal('not a control request');
   if (value.op === 'denylist-remove') return { op: value.op, name: value.name };
-  if (value.op !== 'denylist-write' || !Number.isSafeInteger(value.rows)) {
+  if (
+    (value.op !== 'denylist-write' && value.op !== 'denylist-append') ||
+    !Number.isSafeInteger(value.rows)
+  ) {
     return refusal('not a control request');
   }
   if (!isBlocks(value.blocks)) return refusal('a block is not an InChIKey first block');

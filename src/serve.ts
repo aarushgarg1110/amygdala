@@ -215,15 +215,16 @@ function denylistChanger(
     }
     try {
       const changed =
-        request.op === 'denylist-write'
-          ? writeList(
+        request.op === 'denylist-remove'
+          ? { keys: removeList(dir, config.smiles.name, request.name) }
+          : writeList(
               dir,
               config.smiles.name,
               request.name,
               { key, blocks: new Set(request.blocks), rows: request.rows },
               now(),
-            )
-          : { keys: removeList(dir, config.smiles.name, request.name) };
+              request.op === 'denylist-append' ? 'append' : 'replace',
+            );
       const listed = smiles.reload(key);
       done({ op: request.op, name: request.name, ...changed, listed });
       return { ok: true, ...changed, listed };

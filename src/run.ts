@@ -124,6 +124,7 @@ Commands:
   note       Print what a protected session is told about its placeholders (claude runs it)
   denylist   The structures denylist mode protects, as keyed hashes only:
              add <file | -> [--name N] [--format smi|csv|tsv|sdf] [--column C] [--skip-bad]
+                 [--replace]   adds to list N; --replace swaps the whole list
              list
              remove <name>
 
@@ -364,6 +365,7 @@ interface AddOptions {
   readonly name: string;
   readonly column?: string;
   readonly skipBad: boolean;
+  readonly replace: boolean;
 }
 
 // A list named after its file: "ACAS export 2026.csv" becomes acas-export-2026.
@@ -380,6 +382,7 @@ function addOptions(options: readonly string[]): AddOptions | Outcome {
   const values: Partial<Record<'--name' | '--format' | '--column', string>> = {};
   let input: string | undefined;
   let skipBad = false;
+  let replace = false;
   for (let i = 0; i < options.length; i++) {
     const option = String(options[i]);
     if (option === '--name' || option === '--format' || option === '--column') {
@@ -388,6 +391,7 @@ function addOptions(options: readonly string[]): AddOptions | Outcome {
       values[option] = value;
       i++;
     } else if (option === '--skip-bad') skipBad = true;
+    else if (option === '--replace') replace = true;
     else if (option.startsWith('--') || input !== undefined) {
       return unknownOption('denylist add', option);
     } else input = option;
@@ -404,6 +408,7 @@ function addOptions(options: readonly string[]): AddOptions | Outcome {
     name: values['--name'] ?? nameFrom(input),
     ...(values['--column'] === undefined ? {} : { column: values['--column'] }),
     skipBad,
+    replace,
   };
 }
 

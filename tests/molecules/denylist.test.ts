@@ -12,6 +12,7 @@ import {
   readDenylist,
   removeList,
   writeList,
+  type WriteMode,
 } from '../../src/molecules/denylist.ts';
 import { KEY } from '../harness.ts';
 
@@ -31,8 +32,21 @@ function dataDir(): string {
   return dir;
 }
 
-const write = (dir: string, name: string, blocks: readonly string[], key = KEY) =>
-  writeList(dir, DETECTOR, name, { key, blocks: new Set(blocks), rows: blocks.length + 1 }, NOW);
+const write = (
+  dir: string,
+  name: string,
+  blocks: readonly string[],
+  key = KEY,
+  mode: WriteMode = 'replace',
+) =>
+  writeList(
+    dir,
+    DETECTOR,
+    name,
+    { key, blocks: new Set(blocks), rows: blocks.length + 1 },
+    NOW,
+    mode,
+  );
 const fileOf = (dir: string, name: string) => join(dir, DENYLIST_DIR, DETECTOR, `${name}.hmac`);
 
 // E1b (#98) and E2a (#105): the denylist store. Rows are theirs.
