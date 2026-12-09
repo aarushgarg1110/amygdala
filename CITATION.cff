@@ -5,7 +5,7 @@ abstract: A local proxy that keeps confidential strings and chemical structures 
 authors:
   - family-names: Garg
     given-names: Aarush
-version: 0.1.0
-date-released: 2026-12-08
+version: 0.1.1
+date-released: 2026-12-09
 license: Apache-2.0
 repository-code: https://github.com/aarushgarg1110/amygdala
