@@ -14,7 +14,14 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { CA_FILE } from '../src/cert-store.ts';
 import { CONFIG_FILE, DEFAULT_BEDROCK, type BedrockChoice } from '../src/config.ts';
 import { main } from '../src/run.ts';
-import { CLAUDE_SETTINGS, refusingFunction, setupLine, shellFunction } from '../src/shell.ts';
+import {
+  CLAUDE_SETTINGS,
+  claudeSettings,
+  quoted,
+  refusingFunction,
+  setupLine,
+  shellFunction,
+} from '../src/shell.ts';
 import { CLEANUP, cleanup, CONFIG, dataFolder, mainDeps, type Folder } from './harness.ts';
 
 afterEach(cleanup);
@@ -68,6 +75,7 @@ process.exit(process.argv[2] === 'status' ? code : 9);
 `,
   );
   const fn = shellFunction({ dir, port: 47_070, node: process.execPath, entry: status, bedrock });
+  const settings = JSON.stringify(claudeSettings({ dir, node: process.execPath, entry: status }));
   const run = (
     shell: string,
     script: string,
@@ -95,13 +103,12 @@ process.exit(process.argv[2] === 'status' ? code : 9);
     dir,
     fn,
     run,
+    settings,
     notRunning: () => {
       writeFileSync(join(dir, 'status-code'), '3');
     },
   };
 }
-
-const SETTINGS = JSON.stringify(CLAUDE_SETTINGS);
 
 test('should turn Remote Control and claude.ai connectors off by the keys measured on 11-22', () => {
   expect(CLAUDE_SETTINGS).toEqual({
@@ -113,10 +120,10 @@ test('should turn Remote Control and claude.ai connectors off by the keys measur
 
 describe.each(['zsh', 'bash'])('the claude shell function in %s', (shell) => {
   test('should run claude through the proxy with every argument intact', () => {
-    const { dir, run } = workspace();
+    const { dir, run, settings } = workspace();
     const { status, seen } = run(shell, 'claude "$@"', ['a', 'b c', '']);
     expect(status).toBe(0);
-    expect(seen?.args).toEqual(['--settings', SETTINGS, 'a', 'b c', '']);
+    expect(seen?.args).toEqual(['--settings', settings, 'a', 'b c', '']);
     expect(seen?.env).toMatchObject({
       HTTPS_PROXY: 'http://127.0.0.1:47070',
       https_proxy: 'http://127.0.0.1:47070',
@@ -230,12 +237,12 @@ describe.each(['zsh', 'bash'])('Bedrock in the claude function in %s', (shell) =
   test.each(both(['', '0', 'false', 'FALSE']))(
     'takes the protected path when Bedrock is "$value", under $choice (5)',
     ({ value, choice }) => {
-      const { run } = workspace('data', choice);
+      const { run, settings } = workspace('data', choice);
       const { status, stderr, seen } = run(shell, 'claude x', [], {
         ...CALLER,
         CLAUDE_CODE_USE_BEDROCK: value,
       });
-      expect([status, stderr, seen?.args]).toEqual([0, '', ['--settings', SETTINGS, 'x']]);
+      expect([status, stderr, seen?.args]).toEqual([0, '', ['--settings', settings, 'x']]);
       expect(seen?.env).toMatchObject({
         HTTPS_PROXY: 'http://127.0.0.1:47070',
         NO_PROXY: null,
@@ -374,7 +381,7 @@ describe.each(['zsh', 'bash'])('the setup line in %s', (shell) => {
     { mode: 'given a usage error', claude: 'refused by the fallback' },
   ])('with amygdala $mode, claude is $claude (4)', ({ mode }) => {
     // Arrange: only this test's amygdala, the fake claude and node on PATH.
-    const { root, bin, fn, run } = workspace();
+    const { root, bin, fn, run, settings } = workspace();
     const amygdalaBin = join(root, 'amygdala-bin');
     const nodeBin = join(root, 'node-bin');
     mkdirSync(amygdalaBin);
@@ -396,7 +403,7 @@ describe.each(['zsh', 'bash'])('the setup line in %s', (shell) => {
       expect([used.status, used.stderr, used.seen?.args]).toEqual([
         0,
         '',
-        ['--settings', SETTINGS, 'x'],
+        ['--settings', settings, 'x'],
       ]);
     } else {
       expect([used.status, used.seen]).toEqual([1, undefined]);
@@ -418,7 +425,7 @@ describe('amygdala shell-init', () => {
       `HTTPS_PROXY='http://127.0.0.1:${String(folder.port)}'`,
       `NODE_EXTRA_CA_CERTS='${join(folder.dir, CA_FILE)}'`,
       `'${process.execPath}' '/nonexistent/cli.js' status`,
-      `--settings '${SETTINGS}' "$@"`,
+      `--settings ${quoted(JSON.stringify(claudeSettings({ dir: folder.dir, node: process.execPath, entry: '/nonexistent/cli.js' })))} "$@"`,
     ]) {
       expect(outcome.stdout).toContain(part);
     }

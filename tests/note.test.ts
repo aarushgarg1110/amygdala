@@ -1,12 +1,113 @@
-import { describe, test } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, test } from 'vitest';
+import { CONFIG_FILE, parseConfig } from '../src/config.ts';
+import { sessionNote } from '../src/note.ts';
+import { run } from '../src/run.ts';
+import { CLAUDE_SETTINGS, claudeSettings } from '../src/shell.ts';
+import { depsFor } from './deps.ts';
+import { MemoryStore } from './memory-store.ts';
+
+const PATTERN = `[[detectors]]
+kind = "pattern"
+name = "secret-customer-ids"
+prefix = "CUST"
+pattern = 'CUST-\\d{4,}'
+`;
+const SMILES = `[[detectors]]
+kind = "smiles"
+name = "secret-series"
+prefix = "MOL"
+`;
+const FOLDERS: string[] = [];
+afterEach(() => {
+  for (const folder of FOLDERS.splice(0)) rmSync(folder, { recursive: true, force: true });
+});
+
+/** `amygdala note` on a data folder holding `config`. */
+function note(config: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'amygdala-note-'));
+  FOLDERS.push(dir);
+  writeFileSync(join(dir, CONFIG_FILE), config);
+  return run(['note'], { ...depsFor(new MemoryStore()), env: { AMYGDALA_DIR: dir } });
+}
 
 // C4 (#112): what a protected session is told about its placeholders. Rows are #112's.
 describe('session note', () => {
-  test.skip('lists a pattern and a smiles detector by prefix and kind, then the rules (1)', () =>
-    undefined);
-  test.skip('never names a detector or shows its pattern (1)', () => undefined);
-  test.skip('has no structure line for a pattern-only config (2)', () => undefined);
-  test.skip('puts the SessionStart hook in the claude function settings, beside the switches (3)', () =>
-    undefined);
-  test.skip('fails with the reason on a broken config (4)', () => undefined);
+  test('lists a pattern and a smiles detector by prefix and kind, then the rules (1)', () => {
+    // Act
+    const outcome = note(`${PATTERN}${SMILES}`);
+
+    // Assert
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.stdout).toBe(
+      [
+        'amygdala protects this session. Some values were replaced before they reached you:',
+        '- CUST_ followed by 10 letters and digits: an identifier',
+        '- MOL_ followed by 10 letters and digits: a chemical structure (SMILES)',
+        '',
+        "You never see the real value, and nothing is stored under the placeholder, so don't search for it or guess it. Commands and tools on this computer receive the real value: pass the placeholder exactly as written and work as you normally would. Their output comes back with protected values replaced again. Don't send a placeholder to a web search, a web fetch or any other outside service.",
+        '',
+      ].join('\n'),
+    );
+  });
+
+  test('never names a detector or shows its pattern (1)', () => {
+    const { stdout } = note(`${PATTERN}${SMILES}`);
+    for (const secret of ['secret-customer-ids', 'secret-series', 'CUST-', '\\d{4,}']) {
+      expect(stdout).not.toContain(secret);
+    }
+  });
+
+  test('has no structure line for a pattern-only config (2)', () => {
+    expect(sessionNote(parseConfig(PATTERN, '/c.toml'))).not.toContain('chemical structure');
+  });
+
+  test('puts the SessionStart hook in the claude function settings, beside the switches (3)', () => {
+    // Act
+    const settings = claudeSettings({
+      dir: "/data/it's",
+      node: '/usr/bin/node',
+      entry: '/a/cli.js',
+    });
+
+    // Assert
+    expect(settings).toEqual({
+      ...CLAUDE_SETTINGS,
+      hooks: {
+        SessionStart: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: "AMYGDALA_DIR='/data/it'\\''s' '/usr/bin/node' '/a/cli.js' note",
+              },
+            ],
+          },
+        ],
+      },
+    });
+  });
+
+  test.each([
+    ['a broken config', 'not = [valid', /^amygdala note: .*not valid TOML/],
+    ['no config', undefined, /^amygdala note: .*no config here: run `amygdala init`/],
+  ])('fails with the reason on %s (4)', (label, config, reason) => {
+    // Assemble
+    const dir = mkdtempSync(join(tmpdir(), 'amygdala-note-'));
+    FOLDERS.push(dir);
+    if (config !== undefined) writeFileSync(join(dir, CONFIG_FILE), config);
+
+    // Act
+    const outcome = run(['note'], { ...depsFor(new MemoryStore()), env: { AMYGDALA_DIR: dir } });
+
+    // Assert
+    expect([outcome.exitCode, outcome.stdout]).toEqual([1, '']);
+    expect(outcome.stderr).toMatch(reason);
+  });
+
+  test('refuses an option it does not know', () => {
+    expect(run(['note', '--bogus'], { ...depsFor(new MemoryStore()), env: {} }).exitCode).toBe(2);
+  });
 });
