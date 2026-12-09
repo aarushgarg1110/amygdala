@@ -279,3 +279,58 @@ describe('RequestTokenizer', () => {
     );
   });
 });
+
+// #127: the scanner's cache follows its detectors' revisions. Rows are #127's.
+describe('request tokenizer cache and detector revisions', () => {
+  /** A detector that finds "LISTED-1" only once switched on, counting its scans of that text. */
+  function switchable(withRevision: boolean) {
+    const state = { on: false, revision: 0, scans: 0 };
+    const detector: Detector = {
+      name: 'test:switch',
+      prefix: 'SW',
+      find(text) {
+        const at = text.indexOf('LISTED-1');
+        // Only scans of the text that holds the value count; keys and other strings are many.
+        if (at >= 0) state.scans += 1;
+        return state.on && at >= 0 ? [{ start: at, end: at + 8, canonical: 'LISTED-1' }] : [];
+      },
+      ...(withRevision ? { revision: () => state.revision } : {}),
+    };
+    return { state, detector };
+  }
+  const body = { messages: [{ role: 'user', content: 'see LISTED-1 now' }] };
+  const text = (out: unknown) => JSON.stringify(out);
+
+  test('drops its cache when a detector revision changes, and keeps it otherwise (6)', () => {
+    // Assemble
+    const { state, detector } = switchable(true);
+    const tokenizer = new RequestTokenizer([detector], new TokenMap(KEY));
+    const before = text(tokenizer.tokenize(body).body);
+
+    // Act: the value starts to count, but the revision stays; then the revision moves.
+    state.on = true;
+    const stale = text(tokenizer.tokenize(body).body);
+    state.revision += 1;
+    const fresh = text(tokenizer.tokenize(body).body);
+
+    // Assert
+    expect(before).toContain('LISTED-1');
+    expect(stale).toContain('LISTED-1');
+    expect(fresh).not.toContain('LISTED-1');
+    expect(fresh).toMatch(/SW_[a-z2-7]{12}/);
+    expect(state.scans).toBe(2);
+  });
+
+  test('keeps its cache with detectors that report no revision (5)', () => {
+    // Assemble
+    const { state, detector } = switchable(false);
+    const tokenizer = new RequestTokenizer([detector], new TokenMap(KEY));
+
+    // Act
+    tokenizer.tokenize(body);
+    tokenizer.tokenize(body);
+
+    // Assert: one scan of the text, then the cache.
+    expect(state.scans).toBe(1);
+  });
+});

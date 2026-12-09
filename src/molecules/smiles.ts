@@ -23,6 +23,8 @@ export interface SmilesOptions {
   readonly molecules: Molecules;
   /** Whether a key (an InChIKey first block) is on the denylist; only asked in `denylist` mode. */
   readonly listed: (key: string) => boolean;
+  /** Changes on every denylist reload, so the scanner drops what it cached before (#127). */
+  readonly revision?: () => number;
 }
 
 /** Finds structures written as SMILES; which ones it protects depends on the mode. */
@@ -40,6 +42,7 @@ export function createSmilesDetector(options: SmilesOptions): Detector {
   return {
     name: `smiles:${options.name}`,
     prefix: options.prefix,
+    ...(options.revision === undefined ? {} : { revision: options.revision }),
     find(text: string): readonly Span[] {
       const spans: Span[] = [];
       let covered = 0;

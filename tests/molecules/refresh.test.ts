@@ -7,6 +7,7 @@ import { CONFIG_FILE } from '../../src/config.ts';
 import { controlRequest, MAX_CONTROL_BYTES } from '../../src/control.ts';
 import { loadKey } from '../../src/key.ts';
 import { DENYLIST_DIR, denylistDigest, writeList } from '../../src/molecules/denylist.ts';
+import { loadRDKit } from '../../src/molecules/rdkit.ts';
 import { main, type MainDeps } from '../../src/run.ts';
 import { queryStatus, serve } from '../../src/serve.ts';
 import {
@@ -20,6 +21,7 @@ import {
   secureThrough,
   send,
 } from '../harness.ts';
+import { counting } from './counting.ts';
 import { ASPIRIN, CAFFEINE } from './public.ts';
 
 afterEach(cleanup);
@@ -321,5 +323,74 @@ describe('denylist changes through the running proxy', () => {
 
     // Assert
     expect(outcome.stderr).toBe('amygdala denylist: the running proxy refused: undefined\n');
+  });
+});
+
+// #127: a denylist change reaches text the proxy scanned before it.
+describe('denylist changes and text scanned before them', () => {
+  test('replaces a structure listed after its text was first scanned (1)', async () => {
+    // Assemble: caffeine is not listed yet, so its text goes out as written.
+    const { folder } = await folderWith({ reg: [ASPIRIN_KEY] });
+    await started(folder);
+    const before = await sent(folder, CAFFEINE);
+
+    // Act: tonight's list adds caffeine; the same text comes again, as a resent history does.
+    await denylist(folder)('add', input(folder, 'tonight.smi', CAFFEINE), '--name', 'tonight');
+    const after = await sent(folder, CAFFEINE);
+
+    // Assert
+    expect(before).toContain(CAFFEINE);
+    expect(after).not.toContain(CAFFEINE);
+  });
+
+  test('lets through a structure whose list was replaced without it (2)', async () => {
+    // Assemble
+    const { folder } = await folderWith({ reg: [ASPIRIN_KEY] });
+    await started(folder);
+    const before = await sent(folder, ASPIRIN);
+
+    // Act: the list is imported again without aspirin.
+    await denylist(folder)('add', input(folder, 'reg.smi', CAFFEINE), '--name', 'reg');
+    const after = await sent(folder, ASPIRIN);
+
+    // Assert
+    expect(before).not.toContain(ASPIRIN);
+    expect(after).toContain(ASPIRIN);
+  });
+
+  test('forgets cached scans when a list is removed (3)', async () => {
+    // Assemble: aspirin is held by a list of its own, caffeine by another.
+    const { folder } = await folderWith({ reg: [CAFFEINE_KEY], old: [ASPIRIN_KEY] });
+    await started(folder);
+    const before = await sent(folder, ASPIRIN);
+
+    // Act
+    await denylist(folder)('remove', 'old');
+    const after = await sent(folder, ASPIRIN);
+
+    // Assert
+    expect(before).not.toContain(ASPIRIN);
+    expect(after).toContain(ASPIRIN);
+  });
+
+  test('serves the same request from the cache when no list changed (4)', async () => {
+    // Assemble: a proxy whose RDKit counts its parses.
+    const { folder } = await folderWith({ reg: [ASPIRIN_KEY] });
+    const { rdkit, counts } = counting(await loadRDKit());
+    const running = await serve(folder.dir, {
+      ...folder.deps,
+      loadRDKit: () => Promise.resolve(rdkit),
+    });
+    CLEANUP.push(() => running.close());
+
+    // Act
+    const first = await sent(folder, ASPIRIN);
+    const parses = counts.getMol;
+    const second = await sent(folder, ASPIRIN);
+
+    // Assert: both protected, and the second needed no parse at all.
+    expect([first.includes(ASPIRIN), second.includes(ASPIRIN)]).toEqual([false, false]);
+    expect(parses).toBeGreaterThan(0);
+    expect(counts.getMol).toBe(parses);
   });
 });

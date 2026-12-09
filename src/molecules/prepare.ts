@@ -57,6 +57,7 @@ export async function prepareSmiles(
   const read = (): Denylist =>
     config.mode === 'denylist' ? readDenylist(dir, config.name) : { lists: [], digests: new Set() };
   let denylist = read();
+  let revision = 0;
   // A denylist protecting nothing would give false confidence (decision 39, as decision 32).
   if (config.mode === 'denylist' && denylist.digests.size === 0) {
     throw new SmilesError('no structures on the denylist: amygdala denylist add <file>');
@@ -72,12 +73,14 @@ export async function prepareSmiles(
         mode: config.mode,
         molecules,
         listed: (block) => denylist.digests.has(denylistDigest(key, block)),
+        revision: () => revision,
       });
     },
     reload: (key) => {
       const next = read();
       checkKey(next, key);
       denylist = next;
+      revision += 1;
       return next.digests.size;
     },
   };
