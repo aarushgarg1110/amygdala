@@ -15,10 +15,16 @@ export class SmilesError extends Error {
 /** A smiles detector whose RDKit and denylist have loaded, waiting only for the key. */
 export interface PreparedSmiles {
   readonly mode: SmilesMode;
-  /** Digests on the denylist; 0 in `all` mode, which reads none. */
-  readonly entries: number;
+  /** Digests on the denylist now; 0 in `all` mode, which reads none. */
+  entries(): number;
   /** Throws if a list was made with another key. */
   detector(key: Uint8Array): Detector;
+  /**
+   * Reads the lists again, checks them against `key` and swaps them in at once, so a running
+   * proxy uses a changed list on its next request (#106). Returns the digests now listed; on a
+   * throw the lists in use stay as they were.
+   */
+  reload(key: Uint8Array): number;
 }
 
 /** RDKit behind the Molecules adapter, or a SmilesError saying what to do. */
@@ -48,15 +54,16 @@ export async function prepareSmiles(
   load?: () => Promise<RDKitModule>,
 ): Promise<PreparedSmiles> {
   const molecules = await loadMolecules(load);
-  const denylist: Denylist =
+  const read = (): Denylist =>
     config.mode === 'denylist' ? readDenylist(dir, config.name) : { lists: [], digests: new Set() };
+  let denylist = read();
   // A denylist protecting nothing would give false confidence (decision 39, as decision 32).
   if (config.mode === 'denylist' && denylist.digests.size === 0) {
     throw new SmilesError('no structures on the denylist: amygdala denylist add <file>');
   }
   return {
     mode: config.mode,
-    entries: denylist.digests.size,
+    entries: () => denylist.digests.size,
     detector: (key) => {
       checkKey(denylist, key);
       return createSmilesDetector({
@@ -66,6 +73,12 @@ export async function prepareSmiles(
         molecules,
         listed: (block) => denylist.digests.has(denylistDigest(key, block)),
       });
+    },
+    reload: (key) => {
+      const next = read();
+      checkKey(next, key);
+      denylist = next;
+      return next.digests.size;
     },
   };
 }

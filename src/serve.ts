@@ -3,23 +3,31 @@ import net from 'node:net';
 import { join } from 'node:path';
 import { openAudit } from './audit.ts';
 import { loadCertificates } from './cert-store.ts';
-import { loadConfig } from './config.ts';
+import { type Config, loadConfig } from './config.ts';
+import {
+  CONTROL_SOCKET,
+  type ControlRequest,
+  MAX_CONTROL_BYTES,
+  parseRequest,
+  refusal,
+} from './control.ts';
 import { OWN_KEY_DETECTOR } from './engine/detectors/own-key.ts';
 import { isRecord } from './engine/stream.ts';
 import { createInterceptor, forwarder, type Forward } from './intercept.ts';
 import { loadKey } from './key.ts';
 import type { SecretStore } from './keychain.ts';
-import { prepareSmiles } from './molecules/prepare.ts';
+import { removeList, writeList } from './molecules/denylist.ts';
+import { prepareSmiles, type PreparedSmiles } from './molecules/prepare.ts';
 import type { RDKitModule } from './molecules/rdkit.ts';
 import type { SmilesMode } from './molecules/smiles.ts';
 import { LISTEN_HOST, startProxy, type Proxy } from './proxy.ts';
 import { createScrubber, type Decision } from './scrub.ts';
 
-/** The control socket in the data folder: `status` now, `watch` later (plan 5.5). */
-export const CONTROL_SOCKET = 'control.sock';
+export { CONTROL_SOCKET } from './control.ts';
 // Owner only: the socket will carry what `watch` shows, which is the user's whole conversation.
 const SOCKET_MODE = 0o600;
 const STATUS_REQUEST = 'status\n';
+const NEWLINE = 0x0a;
 // What the socket answers before the proxy is up (the key may still be waiting for a password).
 const NOT_YET = '{"running":false}';
 
@@ -186,6 +194,47 @@ const auditEntry = (decision: Decision, at: Date) => ({
   ...(decision.reason === undefined ? {} : { reason: decision.reason }),
 });
 
+type DenylistRequest = Exclude<ControlRequest, { op: 'status' }>;
+type DenylistChange = (request: DenylistRequest) => object;
+
+/**
+ * Writes or removes a list with the key this serve holds, then swaps the lists in use, so a change
+ * needs no Keychain dialog and takes effect on the next request (#106). Answers counts only.
+ */
+function denylistChanger(
+  dir: string,
+  config: Config,
+  smiles: PreparedSmiles | undefined,
+  key: Uint8Array,
+  done: (entry: Readonly<Record<string, unknown>>) => void,
+  now: () => Date,
+): DenylistChange {
+  return (request) => {
+    if (config.smiles === undefined || smiles === undefined) {
+      return refusal('the running proxy has no smiles detector: amygdala stop && amygdala start');
+    }
+    try {
+      const changed =
+        request.op === 'denylist-write'
+          ? writeList(
+              dir,
+              config.smiles.name,
+              request.name,
+              { key, blocks: new Set(request.blocks), rows: request.rows },
+              now(),
+            )
+          : { keys: removeList(dir, config.smiles.name, request.name) };
+      const listed = smiles.reload(key);
+      done({ op: request.op, name: request.name, ...changed, listed });
+      return { ok: true, ...changed, listed };
+    } catch (error) {
+      // Every error here is a list's own refusal or a file-system error: each names a file at
+      // most, never a value, so its message is safe to send back.
+      return refusal((error as Error).message);
+    }
+  };
+}
+
 /**
  * The proxy for the data folder `dir`, in this process. The control socket is taken first, as
  * the folder's lock; then the port is checked; the key comes last, so the password dialog appears
@@ -198,7 +247,8 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   const requests = { forwarded: 0, tokenized: 0, blocked: 0 };
   // Known once the key is read, since the smiles detector matches its denylist with the key.
   let detectorNames: readonly string[] = [];
-  let structures: Status['structures'];
+  let prepared: PreparedSmiles | undefined;
+  let change: DenylistChange;
   const audit = openAudit(dir);
   // A line that can't be written is said on stderr, then thrown: what it describes mustn't happen.
   const record = (entry: Readonly<Record<string, unknown>>) => {
@@ -211,16 +261,38 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   };
   const hits: Record<string, number> = {};
   // Filled in once the proxy is up; until then the socket answers NOT_YET.
-  const live: { status?: () => Status } = {};
+  const live: { running?: { status: () => Status; change: DenylistChange } } = {};
+  const answer = (line: string): string => {
+    const request = parseRequest(line);
+    if ('error' in request) return JSON.stringify(request);
+    if (live.running === undefined) return NOT_YET;
+    const { status, change } = live.running;
+    return JSON.stringify(request.op === 'status' ? status() : change(request));
+  };
   const clients = new Set<net.Socket>();
   // Defensive, untested: a query racing a start gets NOT_YET, and a client error never crashes.
   const control = net.createServer((client) => {
     clients.add(client);
     client.on('close', () => clients.delete(client));
-    client.on('data', () =>
-      client.end(live.status === undefined ? NOT_YET : JSON.stringify(live.status())),
-    );
     client.on('error', () => client.destroy());
+    // One request per connection: its first line, answered once. Only each new chunk is searched
+    // for the line break, so a large request costs linear time, not quadratic.
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const onData = (chunk: Buffer) => {
+      const end = chunk.indexOf(NEWLINE);
+      const line = end < 0 ? chunk : chunk.subarray(0, end);
+      size += line.length;
+      if (size <= MAX_CONTROL_BYTES) chunks.push(line);
+      if (end < 0 && size <= MAX_CONTROL_BYTES) return;
+      client.off('data', onData);
+      client.end(
+        size > MAX_CONTROL_BYTES
+          ? JSON.stringify(refusal(`a request over ${String(MAX_CONTROL_BYTES)} bytes`))
+          : answer(Buffer.concat(chunks).toString('utf8')),
+      );
+    };
+    client.on('data', onData);
   });
   const socket = join(dir, CONTROL_SOCKET);
   await claim(control, socket, dir);
@@ -237,7 +309,11 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
     const detectors =
       smiles === undefined ? config.detectors : [...config.detectors, smiles.detector(key)];
     detectorNames = [...detectors.map((detector) => detector.name), OWN_KEY_DETECTOR];
-    structures = smiles && { mode: smiles.mode, denylist: smiles.entries };
+    prepared = smiles;
+    const changed = (entry: Readonly<Record<string, unknown>>) => {
+      record({ time: now().toISOString(), event: 'denylist', ...entry });
+    };
+    change = denylistChanger(dir, config, smiles, key, changed, now);
     record({
       time: now().toISOString(),
       event: 'start',
@@ -276,17 +352,21 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
 
   const startedAt = now().toISOString();
   const { port } = proxy;
-  live.status = () => ({
+  const smilesNow = prepared;
+  const status = (): Status => ({
     running: true,
     version: deps.version,
     pid: process.pid,
     port,
     startedAt,
     detectors: detectorNames,
-    ...(structures === undefined ? {} : { structures }),
+    ...(smilesNow === undefined
+      ? {}
+      : { structures: { mode: smilesNow.mode, denylist: smilesNow.entries() } }),
     requests,
     hits,
   });
+  live.running = { status, change };
   deps.log(
     `${startedAt} listening on ${LISTEN_HOST}:${String(port)} for ${dir} (pid ${String(process.pid)})`,
   );

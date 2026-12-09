@@ -1,6 +1,8 @@
 import { loadConfig } from '../config.ts';
+import { controlRequest, type ControlRequest } from '../control.ts';
 import { loadKey } from '../key.ts';
 import type { SecretStore } from '../keychain.ts';
+import { queryStatus } from '../serve.ts';
 import { MIN_HEAVY_ATOMS } from './candidates.ts';
 import { COUNTERIONS } from './counterions.ts';
 import { readDenylist, removeList, writeList } from './denylist.ts';
@@ -11,7 +13,6 @@ import { rowsOf, type Format, type Row, type Rows } from './rows.ts';
 
 /** The most row numbers a report lists per reason; the rest are counted. */
 const MAX_LISTED = 20;
-const RESTART = 'the proxy reads lists when it starts: amygdala stop && amygdala start';
 
 /** The import can't go ahead; the message gives counts and row numbers, never a row's content. */
 export class ImportError extends Error {
@@ -137,15 +138,23 @@ export async function addList(dir: string, request: AddRequest, deps: ListDeps):
       `no structures to import: nothing written, any list "${request.name}" unchanged`,
     );
   }
-  const key = loadKey(dir, deps.store);
   const now = deps.now ?? (() => new Date());
-  const written = writeList(
-    dir,
-    detector,
-    request.name,
-    { key, blocks: keyed.blocks, rows: rows.length },
-    now(),
-  );
+  const proxied = await throughProxy(dir, {
+    op: 'denylist-write',
+    name: request.name,
+    blocks: [...keyed.blocks],
+    rows: rows.length,
+  });
+  // No proxy running: the key is read here, the one Keychain dialog of an import.
+  const written =
+    proxied ??
+    writeList(
+      dir,
+      detector,
+      request.name,
+      { key: loadKey(dir, deps.store), blocks: keyed.blocks, rows: rows.length },
+      now(),
+    );
   return [
     `${request.name}: ${plural(written.keys, 'key')} from ${plural(rows.length, 'row')} (+${String(written.added)} new, -${String(written.gone)} gone)`,
     ...(keyed.counterions > 0 ? [`  ${plural(keyed.counterions, 'counterion')} skipped`] : []),
@@ -155,7 +164,7 @@ export async function addList(dir: string, request: AddRequest, deps: ListDeps):
           ...refused.map((line) => `  ${line}`),
         ]
       : []),
-    RESTART,
+    proxied === undefined ? 'the proxy reads it when it starts' : inUse(proxied.listed),
     '',
   ].join('\n');
 }
@@ -177,7 +186,43 @@ export function listLists(dir: string): string {
 }
 
 /** `denylist remove`: takes one list out. */
-export function removeNamed(dir: string, name: string): string {
-  const keys = removeList(dir, detectorOf(dir), name);
-  return `removed ${name} (${plural(keys, 'key')})\n${RESTART}\n`;
+export async function removeNamed(dir: string, name: string): Promise<string> {
+  const detector = detectorOf(dir);
+  const proxied = await throughProxy(dir, { op: 'denylist-remove', name });
+  const keys = proxied?.keys ?? removeList(dir, detector, name);
+  const after = proxied === undefined ? [] : [inUse(proxied.listed)];
+  return [`removed ${name} (${plural(keys, 'key')})`, ...after, ''].join('\n');
+}
+
+interface Changed {
+  readonly keys: number;
+  readonly added: number;
+  readonly gone: number;
+  readonly listed: number;
+}
+
+/** What the running proxy says after a change; an empty denylist protects no structure. */
+const inUse = (listed: number) =>
+  listed === 0
+    ? 'the running proxy now lists nothing: no structure is protected until you add a list'
+    : `the running proxy uses it now: ${plural(listed, 'key')} listed`;
+
+/**
+ * The change made by the serve running for `dir`, which hashes with the key it holds, so no
+ * Keychain dialog appears (#106); undefined when none runs.
+ */
+async function throughProxy(
+  dir: string,
+  request: Exclude<ControlRequest, { op: 'status' }>,
+): Promise<Changed | undefined> {
+  if ((await queryStatus(dir)) === undefined) return undefined;
+  const reply = Object(await controlRequest(dir, request)) as Record<string, unknown>;
+  if (reply.ok !== true) throw new ImportError(`the running proxy refused: ${String(reply.error)}`);
+  const count = (field: string) => (typeof reply[field] === 'number' ? reply[field] : 0);
+  return {
+    keys: count('keys'),
+    added: count('added'),
+    gone: count('gone'),
+    listed: count('listed'),
+  };
 }

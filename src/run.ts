@@ -7,6 +7,7 @@ import { AuditError } from './audit.ts';
 import { CertificateError } from './cert-store.ts';
 import { MintError, OpensslMinter } from './certs.ts';
 import { ConfigError, loadConfig } from './config.ts';
+import { ControlError } from './control.ts';
 import { dataDir, init, InitError, type InitDeps } from './init.ts';
 import type { Forward } from './intercept.ts';
 import { KeyError } from './key.ts';
@@ -93,6 +94,7 @@ const REFUSALS = [
   DenylistError,
   InputError,
   ImportError,
+  ControlError,
 ];
 
 /**
@@ -417,7 +419,7 @@ async function runDenylist(args: readonly string[], deps: MainDeps): Promise<Out
         return usageError('denylist remove', 'name the list to remove');
       }
       if (extra !== undefined) return unknownOption(`denylist ${verb}`, extra);
-      const stdout = name === undefined ? listLists(dir) : removeNamed(dir, name);
+      const stdout = name === undefined ? listLists(dir) : await removeNamed(dir, name);
       return { exitCode: 0, stdout, stderr: '' };
     }
   } catch (error) {
