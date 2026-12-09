@@ -219,3 +219,8 @@ describe('structure wire test', () => {
     expect(() => blocksOf(RDKIT, ['C1CC'])).toThrow("RDKit can't read the canary C1CC");
   });
 });
+
+// E4 (#118): the CXSMILES canary.
+describe('structure wire test with a CXSMILES canary', () => {
+  test.todo('plants a CXSMILES canary with coordinates and searches its block on its own (17)');
+});

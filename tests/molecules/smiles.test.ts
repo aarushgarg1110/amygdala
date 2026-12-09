@@ -271,3 +271,19 @@ describe('smiles detector', () => {
     expect(up.connections()).toBe(0);
   });
 });
+
+// E4 (#118): a protected structure's CXSMILES block travels inside its placeholder.
+describe('smiles detector with CXSMILES blocks', () => {
+  test.todo('covers the block in the span and leaves the rest of the sentence (1)');
+  test.todo(
+    "covers a listed structure's block in denylist mode and leaves an unlisted one whole (7)",
+  );
+  test.todo(
+    'gives the bare structure and each block its own placeholder, each restored as written (8)',
+  );
+  test.todo('matches a CXSMILES with the keys the import made from the bare structure (9)');
+  test.todo('makes the scrubber block a request whose block is over the limit (13)');
+  test.todo('covers the block of a CXSMILES JSON-escaped in a tool result (15)');
+  test.todo('finds no second span inside a covered block (16)');
+  test.todo('gives two CXSMILES on one line a span each, with its block');
+});
