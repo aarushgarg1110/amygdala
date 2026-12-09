@@ -41,6 +41,7 @@ export class RequestTokenizer {
   readonly #map: TokenMap;
   readonly #maxEntries: number;
   readonly #cache = new Map<string, Tokenized>();
+  #revision = '';
 
   constructor(detectors: readonly Detector[], map: TokenMap, maxEntries = MAX_CACHE_ENTRIES) {
     this.#detectors = detectors;
@@ -49,6 +50,13 @@ export class RequestTokenizer {
   }
 
   tokenize(body: unknown): TokenizedRequest {
+    // A cached scan is what the detectors found when it was made: once one of them can find
+    // something else (a structure listed since), every text is scanned again (#127).
+    const revision = this.#detectors.map((detector) => String(detector.revision?.() ?? 0)).join();
+    if (revision !== this.#revision) {
+      this.#cache.clear();
+      this.#revision = revision;
+    }
     const tally: Tally = { hits: {}, images: 0, documents: 0 };
     const tokenized = this.#walk(body, tally);
     return { body: tokenized, hits: tally.hits, images: tally.images, documents: tally.documents };

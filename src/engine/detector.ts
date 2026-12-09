@@ -15,6 +15,11 @@ export interface Detector {
   readonly prefix: string;
   /** Spans sorted by start, never overlapping. */
   find(text: string): readonly Span[];
+  /**
+   * Changes whenever what the detector finds can change, such as a denylist reload, so scans
+   * cached before it are dropped (#127). A detector that never changes leaves it out.
+   */
+  readonly revision?: () => number;
 }
 
 /** One `[[detectors]]` entry of the config. New kinds join this union and FACTORIES. */
