@@ -6,7 +6,7 @@ import {
   OWN_KEY_DETECTOR,
   ownKeyEncodings,
 } from '../../../src/engine/detectors/own-key.ts';
-import { placeholderFor } from '../../../src/engine/placeholder.ts';
+import { placeholderFor, VALUE_CHARS } from '../../../src/engine/placeholder.ts';
 import { RequestTokenizer } from '../../../src/engine/request.ts';
 import { TokenMap } from '../../../src/engine/token-map.ts';
 import { tokenizeText } from '../../../src/engine/tokenize.ts';
@@ -17,7 +17,12 @@ const OTHER = Uint8Array.from(Array(32).keys());
 const HEX = Buffer.from(KEY).toString('hex');
 const B64 = Buffer.from(KEY).toString('base64');
 const B64URL = Buffer.from(KEY).toString('base64url');
-const PLACEHOLDER = placeholderFor(KEY, OWN_KEY_DETECTOR, 'KEY', 'own-key');
+// Every encoding of the key shares this start: the value part of the constant 'own-key' (#121).
+const START = placeholderFor(KEY, OWN_KEY_DETECTOR, 'KEY', 'own-key', 'own-key').slice(
+  0,
+  'KEY_'.length + VALUE_CHARS,
+);
+const ANY_END = String.raw`[a-z2-7]{5}`;
 const detector = createOwnKeyDetector(KEY);
 
 /** The text of every span the detector finds in `text`. */
@@ -89,12 +94,12 @@ describe('own-key detector', () => {
     ]);
   });
 
-  test('should give every occurrence one placeholder', () => {
+  test('should give every occurrence the shared start', () => {
     // Act
     const result = tokenizeText(`${HEX} and ${B64}`, [detector], new TokenMap(KEY));
 
     // Assert
-    expect(result.text).toBe(`${PLACEHOLDER} and ${PLACEHOLDER}`);
+    expect(result.text).toMatch(new RegExp(`^${START}${ANY_END} and ${START}${ANY_END}$`));
     expect(result.hits).toEqual({ [OWN_KEY_DETECTOR]: 2 });
   });
 
@@ -124,20 +129,27 @@ describe('own-key detector', () => {
 
     // Assert: one placeholder for the whole match, and the key is still counted
     expect(result.text).toBe(
-      `blob ${placeholderFor(KEY, 'pattern:long-hex', 'HEX', `${HEX}00ff`)} end`,
+      `blob ${placeholderFor(KEY, 'pattern:long-hex', 'HEX', `${HEX}00ff`, `${HEX}00ff`)} end`,
     );
     expect(result.hits).toEqual({ [OWN_KEY_DETECTOR]: 1, 'pattern:long-hex': 1 });
   });
+});
 
-  test('should derive the placeholder from a constant, not from the key', () => {
+// E5 (#121): the key's forms under exact restore.
+describe('own-key detector with exact spellings', () => {
+  test('gives every form of the key a shared start from the constant, each restored as written', () => {
     // Act
     const map = new TokenMap(KEY);
     const placeholders = ownKeyEncodings(KEY).map(
       (form) => tokenizeText(form, [detector], map).text,
     );
 
-    // Assert: seven forms, one placeholder
+    // Assert: seven forms, seven placeholders, one start; the scrubber blocks them (scrub.test.ts).
     expect(ownKeyEncodings(KEY)).toHaveLength(7);
-    expect(new Set(placeholders)).toEqual(new Set([PLACEHOLDER]));
+    expect(new Set(placeholders).size).toBe(7);
+    for (const placeholder of placeholders) expect(placeholder.startsWith(START)).toBe(true);
+    expect(placeholders.map((placeholder) => map.original(placeholder))).toEqual(
+      ownKeyEncodings(KEY),
+    );
   });
 });

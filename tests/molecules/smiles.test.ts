@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { TokenMap } from '../../src/engine/token-map.ts';
 import { restoreText, tokenizeText } from '../../src/engine/tokenize.ts';
+import { VALUE_CHARS } from '../../src/engine/placeholder.ts';
 import { MAX_CX_BLOCK_CHARS } from '../../src/molecules/cx.ts';
 import { keysOf } from '../../src/molecules/import.ts';
 import { createMolecules } from '../../src/molecules/molecules.ts';
@@ -104,7 +105,9 @@ function ordinaryText(): string {
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const placeholders = (text: string, map: TokenMap) =>
-  tokenizeText(text, [detector().smiles], map).text.match(/MOL_[a-z2-7]{10}/g) ?? [];
+  tokenizeText(text, [detector().smiles], map).text.match(/MOL_[a-z2-7]{12}/g) ?? [];
+/** The part of a placeholder every spelling of one compound shares (#121). */
+const startOf = (placeholder: string) => placeholder.slice(0, 'MOL_'.length + VALUE_CHARS);
 
 // E1a (#97): the smiles detector. Rows are #97's.
 describe('smiles detector', () => {
@@ -171,20 +174,18 @@ describe('smiles detector', () => {
     expect(counts.getMol).toBe(0);
   });
 
-  test('gives one placeholder per compound, and separate ones to stereo forms and salts (7)', () => {
+  test('gives one start per compound and one placeholder per spelling (7; #121)', () => {
     // Assemble
     const map = new TokenMap(KEY);
     const drugs = [ASPIRIN_SPELLINGS, ACETAMINOPHEN_SPELLINGS, CAFFEINE_SPELLINGS];
 
     // Act
-    const perDrug = drugs.map((spellings) => new Set(placeholders(spellings.join(' and '), map)));
-    const stereo = new Set(placeholders(`${S_IBUPROFEN} vs ${R_IBUPROFEN}`, map));
-    const salt = new Set(placeholders(`${ASPIRIN} vs ${SODIUM_ASPIRINATE}`, map));
+    const perDrug = drugs.map((spellings) => placeholders(spellings.join(' and '), map));
 
-    // Assert
-    expect(perDrug.map((set) => set.size)).toEqual([1, 1, 1]);
-    expect(new Set(perDrug.flatMap((set) => [...set])).size).toBe(3);
-    expect([stereo.size, salt.size]).toEqual([2, 2]);
+    // Assert: three spellings each, three placeholders each, one start per drug, three starts
+    expect(perDrug.map((found) => new Set(found).size)).toEqual([3, 3, 3]);
+    expect(perDrug.map((found) => new Set(found.map(startOf)).size)).toEqual([1, 1, 1]);
+    expect(new Set(perDrug.flat().map(startOf)).size).toBe(3);
   });
 
   test('replaces only listed structures in denylist mode, matching salts and other spellings (8)', () => {
@@ -294,7 +295,7 @@ describe('smiles detector with CXSMILES blocks', () => {
 
     // Assert
     expect(found(text)).toEqual([IBUPROFEN_CX]);
-    expect(out).toMatch(/^The compound MOL_[a-z2-7]{10} is potent\.$/);
+    expect(out).toMatch(/^The compound MOL_[a-z2-7]{12} is potent\.$/);
   });
 
   test("covers a block RDKit can't parse, giving RDKit only the structure (4)", () => {
@@ -339,7 +340,7 @@ describe('smiles detector with CXSMILES blocks', () => {
 
     // Assert
     expect(found(text, { mode: 'denylist', listed })).toEqual([ASPIRIN_COORDS]);
-    expect(out).toMatch(new RegExp(`^MOL_[a-z2-7]{10} and ${escape(CAFFEINE)} \\|r\\|$`));
+    expect(out).toMatch(new RegExp(`^MOL_[a-z2-7]{12} and ${escape(CAFFEINE)} \\|r\\|$`));
   });
 
   test('gives the bare structure and each block its own placeholder, each restored as written (8)', () => {
@@ -351,7 +352,7 @@ describe('smiles detector with CXSMILES blocks', () => {
     const tokenized = tokenizeText(text, [detector().smiles], map).text;
 
     // Assert
-    expect(new Set(tokenized.match(/MOL_[a-z2-7]{10}/g)).size).toBe(3);
+    expect(new Set(tokenized.match(/MOL_[a-z2-7]{12}/g)).size).toBe(3);
     expect(tokenized).not.toContain('|');
     expect(restoreText(tokenized, map)).toBe(text);
   });
@@ -415,5 +416,48 @@ describe('smiles detector with CXSMILES blocks', () => {
       IBUPROFEN_CX,
       ASPIRIN_COORDS,
     ]);
+  });
+});
+
+// E5 (#121): structures restore exactly as written, spellings sharing a start.
+describe('smiles detector with exact spellings', () => {
+  test('gives two spellings of aspirin placeholders sharing 7 characters, each restored as written (1)', () => {
+    // Assemble
+    const map = new TokenMap(KEY);
+    const text = `${ASPIRIN} on file, ${String(ASPIRIN_SPELLINGS[1])} in the export`;
+
+    // Act
+    const tokenized = tokenizeText(text, [detector().smiles], map).text;
+    const [first, second] = tokenized.match(/MOL_[a-z2-7]{12}/g) ?? [];
+
+    // Assert: before #121 both were one placeholder and came back as the first spelling.
+    expect(first).not.toBe(second);
+    expect(startOf(String(first))).toBe(startOf(String(second)));
+    expect(restoreText(tokenized, map)).toBe(text);
+  });
+
+  test('gives stereo forms and salts different starts (6)', () => {
+    // Assemble
+    const map = new TokenMap(KEY);
+
+    // Act
+    const stereo = placeholders(`${S_IBUPROFEN} vs ${R_IBUPROFEN}`, map).map(startOf);
+    const salt = placeholders(`${ASPIRIN} vs ${SODIUM_ASPIRINATE}`, map).map(startOf);
+
+    // Assert
+    expect([new Set(stereo).size, new Set(salt).size]).toEqual([2, 2]);
+  });
+
+  test('gives a CXSMILES its own start, keyed as written (7)', () => {
+    // Assemble
+    const map = new TokenMap(KEY);
+    const text = `${STEREO_IBUPROFEN} and ${IBUPROFEN_CX} and ${IBUPROFEN_CX}`;
+
+    // Act
+    const found = placeholders(text, map);
+
+    // Assert: the bare structure and the CXSMILES differ from the start; one CXSMILES, one placeholder
+    expect(startOf(String(found[0]))).not.toBe(startOf(String(found[1])));
+    expect(found[1]).toBe(found[2]);
   });
 });

@@ -78,8 +78,9 @@ never unprotected by accident; `command claude` runs an unprotected one on purpo
   decrypts only Anthropic's hosts (it holds a certificate only for them, trusted only by sessions it
   starts). Every other host, such as `git`, `aws` or `npm`, passes through untouched.
 - **Stable, keyed placeholders.** A placeholder is the detector's prefix and an HMAC of the value with
-  a key in your Keychain: the same value gets the same placeholder every turn and every session, and
-  without the key no one can test a guess.
+  a key in your Keychain: the same text gets the same placeholder every turn and every session, and
+  without the key no one can test a guess. Its first 7 characters come from the value alone, so
+  every spelling of one value shares them while each comes back exactly as written.
 - **Real values come back.** Placeholders in Claude's reply are restored before you see them, and in
   the arguments of local tools (Read, Write, Edit, Bash, Grep, Glob and the MCP servers you trust), so
   commands run on the real values. Tools that reach outside services keep the placeholder.
@@ -97,7 +98,8 @@ Claude can still discuss public molecules; in `all` mode it replaces every struc
 
 A listed structure is matched by its InChIKey's first block, so another spelling, a salt, another
 stereo form or a tautomer that moves a hydrogen between nitrogen and oxygen still matches. Each
-spelling keeps its own placeholder and comes back as written.
+spelling gets its own placeholder and comes back exactly as written; spellings of one compound share
+its first 7 characters, so Claude can tell they're one compound.
 
 A CXSMILES block written after a structure (` |...|`: atom coordinates, enhanced stereo, data
 labels) goes inside that structure's placeholder, so it doesn't leave either.
@@ -145,8 +147,10 @@ your-registry-export | amygdala denylist add - --name registry --format smi
   ever sees the placeholder.
 - Thinking, if you expand it, shows placeholders.
 - A placeholder Claude mangles (lowercases, truncates) isn't restored.
-- Spellings of one compound share a placeholder, which comes back as the first spelling the session
-  saw.
+- Two spellings of one value (another SMILES spelling, or another letter case under `ignore_case`)
+  get placeholders that share their first 7 characters, and each comes back exactly as written, so
+  an Edit or a command gets the text that was really there. The session note tells Claude what a
+  shared start means.
 - Remote Control and claude.ai connectors are off in protected sessions; tools you connect directly
   keep working.
 - Transcripts on your disk keep the real values, as they do today.

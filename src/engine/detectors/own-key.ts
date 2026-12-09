@@ -5,7 +5,8 @@ import { MIN_KEY_BYTES } from '../placeholder.ts';
 /** The detector whose hits make B3 block a request. Built from the key itself, never from config. */
 export const OWN_KEY_DETECTOR = 'builtin:own-key';
 const PREFIX = 'KEY';
-// Every encoding gets one placeholder, so a placeholder says nothing about the key or its form.
+// The placeholder's value part comes from this constant, never the key, so every encoding shares
+// its start; a request holding the key is blocked anyway (B3), so none of these ever leaves.
 const CANONICAL = 'own-key';
 
 const escapeRegExp = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');

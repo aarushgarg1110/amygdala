@@ -86,6 +86,12 @@ async function expectBlocked(blocked: Blocked) {
 const OWN_KEY: Blocked[] = [
   { label: 'as hex', body: modelRequest(`key ${KEY_HEX}`), reason: /own key/ },
   { label: 'as base64', body: modelRequest(`key ${KEY_BASE64}`), reason: /own key/ },
+  // Two forms now get two placeholders (#121): still the key's block, never a collision.
+  {
+    label: 'as hex and base64 together',
+    body: modelRequest(`key ${KEY_HEX} and ${KEY_BASE64}`),
+    reason: /own key/,
+  },
 ];
 const NOT_JSON: Blocked[] = [{ label: 'model request', body: 'not { json', reason: /not JSON/ }];
 const COMPRESSED: Blocked[] = [

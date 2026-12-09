@@ -130,7 +130,7 @@ describe('RequestTokenizer', () => {
     const { body } = new RequestTokenizer(DETECTORS, new TokenMap(KEY)).tokenize(block);
 
     // Assert
-    expect(body).toEqual({ type: 'text', text: 'CUST_ggfrgflzug', signature: 'CUST-0001' });
+    expect(body).toEqual({ type: 'text', text: 'CUST_xio35mh75uup', signature: 'CUST-0001' });
   });
 
   test('should leave base64 data untouched and count images and documents', () => {
@@ -155,27 +155,21 @@ describe('RequestTokenizer', () => {
     const { body } = new RequestTokenizer(DETECTORS, new TokenMap(KEY)).tokenize({
       input: { 'CUST-0001': 'owner' },
     });
-    expect(body).toEqual({ input: { CUST_ggfrgflzug: 'owner' } });
+    expect(body).toEqual({ input: { CUST_xio35mh75uup: 'owner' } });
   });
 
   test('should throw KeyCollisionError when two keys become one', () => {
-    // Assemble: under ignoreCase both spellings get one placeholder
+    // Assemble: one key is a value, the other is already written as that value's placeholder
     const detectors = buildDetectors([
-      {
-        kind: 'pattern',
-        name: 'customer-id',
-        prefix: 'CUST',
-        pattern: String.raw`CUST-\d{4,}`,
-        ignoreCase: true,
-      },
+      { kind: 'pattern', name: 'customer-id', prefix: 'CUST', pattern: String.raw`CUST-\d{4,}` },
     ]);
     const tokenizer = new RequestTokenizer(detectors, new TokenMap(KEY));
-    const body = { 'cust-0001': 1, 'CUST-0001': 2 };
+    const body = { 'CUST-0001': 1, CUST_xio35mh75uup: 2 };
 
     // Act and Assert: fails closed, and the message names only the placeholder
     expect(() => tokenizer.tokenize(body)).toThrow(KeyCollisionError);
     expect(() => tokenizer.tokenize(body)).toThrow(
-      /^two keys of one object both became CUST_ggfrgflzug$/,
+      /^two keys of one object both became CUST_xio35mh75uup$/,
     );
   });
 
@@ -189,7 +183,7 @@ describe('RequestTokenizer', () => {
     // Assert
     expect(Object.getPrototypeOf(body)).toBe(Object.prototype);
     expect(Object.keys(body as object)).toEqual(['__proto__', 'a']);
-    expect(JSON.stringify(body)).toBe('{"__proto__":{"owner":"CUST_ggfrgflzug"},"a":1}');
+    expect(JSON.stringify(body)).toBe('{"__proto__":{"owner":"CUST_xio35mh75uup"},"a":1}');
   });
 
   test('should leave numbers, booleans and null unchanged', () => {

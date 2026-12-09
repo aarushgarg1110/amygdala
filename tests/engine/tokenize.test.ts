@@ -53,7 +53,7 @@ describe('tokenizeText', () => {
 
     // Assert: the placeholders are A1's independently computed values
     expect(result).toEqual({
-      text: 'orders for CUST_ggfrgflzug and CUST_fz4rkcjzqn.',
+      text: 'orders for CUST_xio35mh75uup and CUST_p6ktffh2m34r.',
       hits: { 'pattern:customer-id': 2 },
     });
   });
@@ -75,7 +75,9 @@ describe('tokenizeText', () => {
     const result = tokenizeText('CUST-0001234', detectors, map);
 
     // Assert: one placeholder for all 12 characters, under the earliest detector; both matched
-    expect(result.text).toBe(placeholderFor(KEY, 'pattern:customer-id', 'CUST', 'CUST-0001234'));
+    expect(result.text).toBe(
+      placeholderFor(KEY, 'pattern:customer-id', 'CUST', 'CUST-0001234', 'CUST-0001234'),
+    );
     expect(result.text).not.toContain('234');
     expect(result.hits).toEqual({ 'pattern:customer-id': 1, 'pattern:seven-digits': 1 });
     expect(restoreText(result.text, map)).toBe('CUST-0001234');
@@ -91,8 +93,8 @@ describe('tokenizeText', () => {
 
     // Assert: the text has two placeholders, and each detector's every match is counted
     expect(result.text).toBe(
-      `${placeholderFor(KEY, 'pattern:customer-id', 'CUST', 'CUST-0001234')} and ` +
-        placeholderFor(KEY, 'pattern:seven-digits', 'NUM', '7654321'),
+      `${placeholderFor(KEY, 'pattern:customer-id', 'CUST', 'CUST-0001234', 'CUST-0001234')} and ` +
+        placeholderFor(KEY, 'pattern:seven-digits', 'NUM', '7654321', '7654321'),
     );
     expect(result.hits).toEqual({ 'pattern:customer-id': 1, 'pattern:seven-digits': 2 });
   });
@@ -110,7 +112,9 @@ describe('tokenizeText', () => {
     const result = tokenizeText('CUST-0001234', buildDetectors([CUSTOMER_ID, inner]), map);
 
     // Assert: the outer span keeps its own canonical form; the inner match is still counted
-    expect(result.text).toBe(placeholderFor(KEY, 'pattern:customer-id', 'CUST', 'CUST-0001234'));
+    expect(result.text).toBe(
+      placeholderFor(KEY, 'pattern:customer-id', 'CUST', 'CUST-0001234', 'CUST-0001234'),
+    );
     expect(result.hits).toEqual({ 'pattern:customer-id': 1, 'pattern:four-digits': 1 });
   });
 
@@ -123,7 +127,9 @@ describe('tokenizeText', () => {
     const result = tokenizeText('CUST-0001234', buildDetectors([short, CUSTOMER_ID]), map);
 
     // Assert: the longer span wins, with its own detector and canonical form; both are counted
-    expect(result.text).toBe(placeholderFor(KEY, 'pattern:customer-id', 'CUST', 'CUST-0001234'));
+    expect(result.text).toBe(
+      placeholderFor(KEY, 'pattern:customer-id', 'CUST', 'CUST-0001234', 'CUST-0001234'),
+    );
     expect(result.hits).toEqual({ 'pattern:customer-id': 1, 'pattern:short-customer': 1 });
   });
 
@@ -148,20 +154,7 @@ describe('tokenizeText', () => {
   test('should give touching spans separate placeholders', () => {
     expect(
       tokenizeText('CUST-0001CUST-0002', buildDetectors([SHORT_CUSTOMER]), new TokenMap(KEY)).text,
-    ).toBe('CUST_ggfrgflzugCUST_fz4rkcjzqn');
-  });
-
-  test('should give every spelling one placeholder under ignoreCase', () => {
-    // Assemble
-    const map = new TokenMap(KEY);
-    const detectors = buildDetectors([{ ...CUSTOMER_ID, ignoreCase: true }]);
-
-    // Act
-    const result = tokenizeText('cust-0001 and CUST-0001', detectors, map);
-
-    // Assert: one placeholder, restored to the first spelling the map saw
-    expect(result.text).toBe('CUST_ggfrgflzug and CUST_ggfrgflzug');
-    expect(restoreText(result.text, map)).toBe('cust-0001 and cust-0001');
+    ).toBe('CUST_xio35mh75uupCUST_p6ktffh2m34r');
   });
 
   test('should count hits per detector', () => {
@@ -198,7 +191,7 @@ describe('tokenizeText', () => {
 
 describe('restoreText', () => {
   test('should leave a placeholder it never issued as it is', () => {
-    expect(restoreText('see CUST_aaaaaaaaaa', new TokenMap(KEY))).toBe('see CUST_aaaaaaaaaa');
+    expect(restoreText('see CUST_aaaaaaaaaaaa', new TokenMap(KEY))).toBe('see CUST_aaaaaaaaaaaa');
   });
 
   test('should restore a placeholder that follows other capitals', () => {
@@ -207,7 +200,7 @@ describe('restoreText', () => {
     const { text } = tokenizeText('IDCUST-0001', buildDetectors([CUSTOMER_ID]), map);
 
     // Act and Assert
-    expect(text).toBe('IDCUST_ggfrgflzug');
+    expect(text).toBe('IDCUST_xio35mh75uup');
     expect(restoreText(text, map)).toBe('IDCUST-0001');
   });
 
@@ -219,5 +212,91 @@ describe('restoreText', () => {
         return restoreText(tokenizeText(text, detectors, map).text, map) === text;
       }),
     );
+  });
+});
+
+// E5 (#121): exact restore with a shared start. Rows are #121's.
+describe('tokenizing spellings', () => {
+  const IGNORE_CASE = buildDetectors([{ ...CUSTOMER_ID, ignoreCase: true }]);
+  const READ = 'file.csv line 3: ';
+
+  test("gives an Edit quoting the second spelling's placeholder that spelling back (2)", () => {
+    // Assemble: the first spelling seen earlier, then a Read result holding the second.
+    const map = new TokenMap(KEY);
+    tokenizeText('earlier: CUST-0001', IGNORE_CASE, map);
+    const read = tokenizeText(`${READ}cust-0001`, IGNORE_CASE, map).text;
+    const edit = JSON.stringify({ old_string: read.slice(READ.length), new_string: 'x' });
+
+    // Act
+    const restored = restoreText(edit, map);
+
+    // Assert: the old map gave back CUST-0001, which isn't in the file.
+    expect(JSON.parse(restored)).toEqual({ old_string: 'cust-0001', new_string: 'x' });
+  });
+
+  test('gives CUST-0001 and cust-0001 a shared start under ignore_case, each restored as written (3)', () => {
+    // Assemble
+    const map = new TokenMap(KEY);
+
+    // Act
+    const { text } = tokenizeText('CUST-0001 and cust-0001', IGNORE_CASE, map);
+
+    // Assert
+    expect(text).toBe('CUST_xio35mh75uup and CUST_xio35mhgccfq');
+    expect(restoreText(text, map)).toBe('CUST-0001 and cust-0001');
+  });
+
+  test('restores any mix of letter cases exactly under ignore_case (3, property)', () => {
+    // Several letter cases of one ID in one text: the old map gave them all the first case back.
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^\d{4,6}$/),
+        fc.array(fc.stringMatching(/^[Cc][Uu][Ss][Tt]$/), { minLength: 2, maxLength: 6 }),
+        (digits, cases) => {
+          const map = new TokenMap(KEY);
+          const text = cases.map((letters) => `${letters}-${digits}`).join(' ');
+          return restoreText(tokenizeText(text, IGNORE_CASE, map).text, map) === text;
+        },
+      ),
+    );
+  });
+
+  test('gives an ID pattern without ignore_case one 12-character placeholder per value (4)', () => {
+    // Act
+    const { text } = tokenizeText(
+      'CUST-0001, CUST-0001',
+      buildDetectors([CUSTOMER_ID]),
+      new TokenMap(KEY),
+    );
+
+    // Assert
+    expect(text).toBe('CUST_xio35mh75uup, CUST_xio35mh75uup');
+  });
+
+  test("keys two detectors' overlapping matches on the merged text (8)", () => {
+    // Assemble: cust-0001 (CUST-\d{4}, ignore_case) and 0001234 (seven digits) overlap partly, so
+    // the claim grows to cust-0001234 and keys on that text, not on the ID's upper-cased value.
+    const merged = 'cust-0001234';
+    const detectors = buildDetectors([
+      { ...SHORT_CUSTOMER, ignoreCase: true },
+      { ...SEVEN_DIGITS, pattern: String.raw`\d{7}` },
+    ]);
+    const map = new TokenMap(KEY);
+
+    // Act
+    const { text } = tokenizeText(merged, detectors, map);
+
+    // Assert
+    expect(text).toBe(placeholderFor(KEY, 'pattern:customer-id', 'CUST', merged, merged));
+    expect(restoreText(text, map)).toBe(merged);
+  });
+
+  test('leaves a shortened placeholder as written', () => {
+    // Assemble
+    const map = new TokenMap(KEY);
+    const { text } = tokenizeText('CUST-0001', IGNORE_CASE, map);
+
+    // Act and assert: Claude wrote only the shared start in prose.
+    expect(restoreText(`see ${text.slice(0, -5)}...`, map)).toBe(`see ${text.slice(0, -5)}...`);
   });
 });
