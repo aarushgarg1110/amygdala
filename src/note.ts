@@ -1,10 +1,11 @@
 import type { Config } from './config.ts';
-import { TOKEN_CHARS } from './engine/placeholder.ts';
+import { TOKEN_CHARS, VALUE_CHARS } from './engine/placeholder.ts';
 
 // What the model needs to work with a placeholder as it normally would, instead of taking it for
 // an ID to look up (12-08: Haiku hunted the disk for one for two minutes).
 const RULES = [
   "You never see the real value, and nothing is stored under the placeholder, so don't search for it or guess it.",
+  `Two placeholders with the same prefix and the same first ${String(VALUE_CHARS)} characters after the underscore are one value written two ways, such as another spelling or letter case.`,
   'Commands and tools on this computer receive the real value: pass the placeholder exactly as written and work as you normally would.',
   'Their output comes back with protected values replaced again.',
   "Don't send a placeholder to a web search, a web fetch or any other outside service.",

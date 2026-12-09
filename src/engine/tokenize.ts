@@ -1,5 +1,5 @@
 import type { Detector } from './detector.ts';
-import { MAX_PREFIX } from './placeholder.ts';
+import { MAX_PREFIX, TOKEN_CHARS } from './placeholder.ts';
 import type { TokenMap } from './token-map.ts';
 
 /**
@@ -21,10 +21,13 @@ interface Claim {
 }
 
 /**
- * Uppercase letters or digits, then "_" and exactly 10 base32 characters. The run before "_" can be
- * longer than the prefix when the original value followed other capitals ("IDCUST-0001").
+ * Uppercase letters or digits, then "_" and exactly TOKEN_CHARS base32 characters. The run before
+ * "_" can be longer than the prefix when the original value followed other capitals ("IDCUST-0001").
  */
-export const PLACEHOLDER_CANDIDATE = /([A-Z0-9]{2,})_([a-z2-7]{10})/g;
+export const PLACEHOLDER_CANDIDATE = new RegExp(
+  `([A-Z0-9]{2,})_([a-z2-7]{${String(TOKEN_CHARS)}})`,
+  'g',
+);
 
 /** Every span every detector found: earliest start, then longest; an exact tie keeps config order. */
 function spansIn(text: string, detectors: readonly Detector[]): Claim[] {

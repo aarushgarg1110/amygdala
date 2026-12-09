@@ -44,10 +44,10 @@ describe('session note', () => {
     expect(outcome.stdout).toBe(
       [
         'amygdala protects this session. Some values were replaced before they reached you:',
-        '- CUST_ followed by 10 letters and digits: an identifier',
-        '- MOL_ followed by 10 letters and digits: a chemical structure (SMILES)',
+        '- CUST_ followed by 12 letters and digits: an identifier',
+        '- MOL_ followed by 12 letters and digits: a chemical structure (SMILES)',
         '',
-        "You never see the real value, and nothing is stored under the placeholder, so don't search for it or guess it. Commands and tools on this computer receive the real value: pass the placeholder exactly as written and work as you normally would. Their output comes back with protected values replaced again. Don't send a placeholder to a web search, a web fetch or any other outside service.",
+        "You never see the real value, and nothing is stored under the placeholder, so don't search for it or guess it. Two placeholders with the same prefix and the same first 7 characters after the underscore are one value written two ways, such as another spelling or letter case. Commands and tools on this computer receive the real value: pass the placeholder exactly as written and work as you normally would. Their output comes back with protected values replaced again. Don't send a placeholder to a web search, a web fetch or any other outside service.",
         '',
       ].join('\n'),
     );
@@ -114,7 +114,14 @@ describe('session note', () => {
 
 // E5 (#121): exact restore with a shared start. Rows are #121's.
 describe('session note on shared starts', () => {
-  test.todo(
-    'says a shared prefix and the same first 7 characters mean one value written two ways (11)',
-  );
+  test('says a shared prefix and the same first 7 characters mean one value written two ways (11)', () => {
+    // Act
+    const { stdout } = note(`${PATTERN}${SMILES}`);
+
+    // Assert: the probe (12-09) found Claude links spellings only when told this.
+    expect(stdout).toContain(
+      'Two placeholders with the same prefix and the same first 7 characters after the underscore are one value written two ways',
+    );
+    expect(stdout).toContain('pass the placeholder exactly as written');
+  });
 });

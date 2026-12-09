@@ -1,18 +1,26 @@
 import { createHmac } from 'node:crypto';
 
-/** Base32 characters kept from the HMAC: 10 characters carry 50 bits. */
-export const TOKEN_CHARS = 10;
+/** Base32 characters after the prefix: 12 characters carry 60 bits (#121). */
+export const TOKEN_CHARS = 12;
+/**
+ * The first characters, from the value alone, so every spelling of one value shares them (35 bits:
+ * two values share them by chance about 1 in 69,000 with 1,000 values in a conversation).
+ */
+export const VALUE_CHARS = 7;
+/** The rest, from the value and the text as written, so each spelling restores exactly (25 bits). */
+const SPELLING_CHARS = TOKEN_CHARS - VALUE_CHARS;
 /** The shortest HMAC key accepted, in bytes. */
 export const MIN_KEY_BYTES = 32;
 /** The longest prefix a placeholder can have, as PLACEHOLDER_PATTERN allows. */
 export const MAX_PREFIX = 10;
 /** What every placeholder looks like; the restorer relies on this shape. */
-export const PLACEHOLDER_PATTERN = /^[A-Z][A-Z0-9]{1,9}_[a-z2-7]{10}$/;
+export const PLACEHOLDER_PATTERN = new RegExp(
+  `^[A-Z][A-Z0-9]{1,9}_[a-z2-7]{${String(TOKEN_CHARS)}}$`,
+);
 
 const PREFIX_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
-// 7 bytes = 56 bits, enough for TOKEN_CHARS * 5 = 50.
-const DIGEST_BYTES_USED = 7;
+const BITS_PER_CHAR = 5;
 
 /**
  * RFC 4648 base32, lowercase, full 5-bit groups only: trailing bits that don't fill a character are
@@ -41,22 +49,37 @@ export function assertPrefix(prefix: string): void {
   }
 }
 
+/** The first `chars` base32 characters of HMAC-SHA256(key, text). */
+function hmacChars(key: Uint8Array, text: string, chars: number): string {
+  const digest = createHmac('sha256', key).update(text).digest();
+  return base32(digest.subarray(0, Math.ceil((chars * BITS_PER_CHAR) / 8))).slice(0, chars);
+}
+
 /**
- * The placeholder for a protected value: PREFIX_ plus the first TOKEN_CHARS base32 characters of
- * HMAC-SHA256(key, detector + "\0" + canonical). Keyed, so holding a placeholder doesn't let anyone
- * test a guess; the detector name in front keeps two detectors from ever sharing a placeholder.
+ * The placeholder for `original`, a spelling of the value `canonical` (#121): PREFIX_, then
+ * VALUE_CHARS base32 characters of an HMAC of the value, then the rest from an HMAC of the value and
+ * the spelling. Spellings of one value share a start yet each has its own placeholder, so each
+ * restores exactly as written. Keyed, so holding a placeholder doesn't let anyone test a guess; the
+ * detector name keeps two detectors from ever sharing a placeholder.
  */
 export function placeholderFor(
   key: Uint8Array,
   detector: string,
   prefix: string,
   canonical: string,
+  original: string,
 ): string {
   if (key.length < MIN_KEY_BYTES) {
     throw new Error(`HMAC key must be at least ${String(MIN_KEY_BYTES)} bytes`);
   }
   assertPrefix(prefix);
   if (canonical === '') throw new Error('canonical value must not be empty');
-  const digest = createHmac('sha256', key).update(`${detector}\0${canonical}`).digest();
-  return `${prefix}_${base32(digest.subarray(0, DIGEST_BYTES_USED)).slice(0, TOKEN_CHARS)}`;
+  if (original === '') throw new Error('the text as written must not be empty');
+  const value = hmacChars(key, `value\0${detector}\0${canonical}`, VALUE_CHARS);
+  const spelling = hmacChars(
+    key,
+    `spelling\0${detector}\0${canonical}\0${original}`,
+    SPELLING_CHARS,
+  );
+  return `${prefix}_${value}${spelling}`;
 }

@@ -5,7 +5,7 @@ import { PlaceholderCollisionError, TokenMap } from '../../src/engine/token-map.
 
 const KEY = Uint8Array.from(Array(32).keys());
 const DETECTOR = 'pattern:customer-id';
-const SAME_PLACEHOLDER = () => 'CUST_aaaaaaaaaa';
+const SAME_PLACEHOLDER = () => 'CUST_aaaaaaaaaaaa';
 
 describe('TokenMap', () => {
   test('should return the original value for an issued placeholder', () => {
@@ -16,22 +16,8 @@ describe('TokenMap', () => {
     const placeholder = map.issue(DETECTOR, 'CUST', 'CUST-0001', 'CUST-0001');
 
     // Assert
-    expect(placeholder).toBe('CUST_ggfrgflzug');
+    expect(placeholder).toBe('CUST_xio35mh75uup');
     expect(map.original(placeholder)).toBe('CUST-0001');
-  });
-
-  test('should keep the first spelling when the same canonical value is issued again', () => {
-    // Assemble
-    const map = new TokenMap(KEY);
-    const first = map.issue(DETECTOR, 'CUST', 'CUST-0001', 'cust-0001');
-
-    // Act
-    const second = map.issue(DETECTOR, 'CUST', 'CUST-0001', 'CUST-0001');
-
-    // Assert
-    expect(second).toBe(first);
-    expect(map.original(first)).toBe('cust-0001');
-    expect(map.size).toBe(1);
   });
 
   test('should list the prefix of every placeholder it issued, once each', () => {
@@ -43,13 +29,13 @@ describe('TokenMap', () => {
   });
 
   test('should take a prefix from the issued placeholder, not the argument', () => {
-    const map = new TokenMap(KEY, () => 'NOTE_aaaaaaaaaa');
+    const map = new TokenMap(KEY, () => 'NOTE_aaaaaaaaaaaa');
     map.issue(DETECTOR, 'CUST', 'CUST-0001', 'CUST-0001');
     expect([...map.prefixes]).toEqual(['NOTE']);
   });
 
   test('should return undefined for a placeholder it never issued', () => {
-    expect(new TokenMap(KEY).original('CUST_aaaaaaaaaa')).toBeUndefined();
+    expect(new TokenMap(KEY).original('CUST_aaaaaaaaaaaa')).toBeUndefined();
   });
 
   test.each([
@@ -67,7 +53,7 @@ describe('TokenMap', () => {
         PlaceholderCollisionError,
       );
       expect(() => map.issue(detector, 'CUST', canonical, canonical)).toThrow(
-        /^two different values produced the placeholder CUST_aaaaaaaaaa$/,
+        /^two different values produced the placeholder CUST_aaaaaaaaaaaa$/,
       );
     },
   );
@@ -97,10 +83,14 @@ describe('TokenMap', () => {
 
   test('should restore any issued value (property)', () => {
     fc.assert(
-      fc.property(fc.string({ minLength: 1 }), fc.string(), (canonical, original) => {
-        const map = new TokenMap(KEY);
-        return map.original(map.issue(DETECTOR, 'CUST', canonical, original)) === original;
-      }),
+      fc.property(
+        fc.string({ minLength: 1 }),
+        fc.string({ minLength: 1 }),
+        (canonical, original) => {
+          const map = new TokenMap(KEY);
+          return map.original(map.issue(DETECTOR, 'CUST', canonical, original)) === original;
+        },
+      ),
     );
   });
 
@@ -116,6 +106,29 @@ describe('TokenMap', () => {
 
 // E5 (#121): exact restore with a shared start. Rows are #121's.
 describe('token map with exact spellings', () => {
-  test.todo('restores each spelling of one value as written (1, 2)');
-  test.todo('still refuses two different texts that produce one placeholder (10)');
+  test('restores each spelling of one value as written (1, 2)', () => {
+    // Assemble
+    const map = new TokenMap(KEY);
+
+    // Act: the old map gave both one placeholder and restored 'cust-0001' as the first spelling.
+    const upper = map.issue(DETECTOR, 'CUST', 'CUST-0001', 'CUST-0001');
+    const lower = map.issue(DETECTOR, 'CUST', 'CUST-0001', 'cust-0001');
+
+    // Assert
+    expect(lower).not.toBe(upper);
+    expect([map.original(upper), map.original(lower)]).toEqual(['CUST-0001', 'cust-0001']);
+    expect(map.size).toBe(2);
+  });
+
+  test('still refuses two different texts that produce one placeholder (10)', () => {
+    // Assemble
+    const map = new TokenMap(KEY, SAME_PLACEHOLDER);
+    map.issue(DETECTOR, 'CUST', 'CUST-0001', 'CUST-0001');
+
+    // Act and assert: another spelling of the same value, forced onto the same placeholder.
+    expect(() => map.issue(DETECTOR, 'CUST', 'CUST-0001', 'cust-0001')).toThrow(
+      PlaceholderCollisionError,
+    );
+    expect(map.issue(DETECTOR, 'CUST', 'CUST-0001', 'CUST-0001')).toBe('CUST_aaaaaaaaaaaa');
+  });
 });

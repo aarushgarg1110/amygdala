@@ -183,11 +183,15 @@ describe('StreamRestorer', () => {
   });
 
   test.each([
-    ['the longest start, 20 characters', 'x ABCDEFGHIJ_ggfrgflzu', ['x ', 'ABCDEFGHIJ_ggfrgflzu']],
+    [
+      'the longest start, 22 characters',
+      'x ABCDEFGHIJ_ggfrgflzuab',
+      ['x ', 'ABCDEFGHIJ_ggfrgflzuab'],
+    ],
     [
       'one character more: a whole placeholder shape',
-      'x ABCDEFGHIJ_ggfrgflzua',
-      ['x ABCDEFGHIJ_ggfrgflzua'],
+      'x ABCDEFGHIJ_ggfrgflzuabc',
+      ['x ABCDEFGHIJ_ggfrgflzuabc'],
     ],
   ])('should hold back at most MAX_HOLDBACK_CHARS: %s', (label, text, sent) => {
     // Assemble: a ten-character prefix, the longest there is, has been issued
@@ -195,7 +199,7 @@ describe('StreamRestorer', () => {
     map.issue('pattern:long', 'ABCDEFGHIJ', 'v', 'v');
 
     // Act and Assert
-    expect(MAX_HOLDBACK_CHARS).toBe(20);
+    expect(MAX_HOLDBACK_CHARS).toBe(22);
     expect(textDeltas(restore(textBlock(0, [text]), map))).toEqual(sent);
   });
 
