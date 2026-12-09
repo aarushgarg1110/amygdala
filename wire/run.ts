@@ -27,6 +27,7 @@ import { queryStatus, serve } from '../src/serve.ts';
 import { shellFunction } from '../src/shell.ts';
 import { readRecording } from './recorder.ts';
 import { search, type Planted } from './search.ts';
+import { secretFolder, secretPlan, withSecretConfig } from './secrets.ts';
 import {
   blocksOf,
   CONTROL,
@@ -697,6 +698,72 @@ async function structureScenario(
   return leaked ? EXIT_LEAK : invalid ? EXIT_INVALID : EXIT_PASS;
 }
 
+/**
+ * npm run wire-test -- --secrets [--leave-out secret] (E6b, #134): a random secret in a temporary
+ * Keychain item, planted on every route a secret travels, off and on in both modes. Left out, the
+ * item holds a decoy, so the detector still starts and the planted value must leak.
+ */
+async function secretScenario(
+  run: string,
+  caPem: string,
+  hosts: readonly string[],
+  leaveOut: boolean,
+): Promise<number> {
+  const plan = secretPlan(leaveOut);
+  const folder = (dir: string) => secretFolder(dir, plan);
+  const off = async (mode: Mode) => {
+    process.stderr.write(`secrets, ${mode} off-run: claude straight to the recorder\n`);
+    return offRun(run, hosts, mode, folder);
+  };
+  const offs = { thread: await off('thread'), 'full-history': await off('full-history') };
+  process.stderr.write(
+    'secrets, on-runs: through amygdala (the Keychain asks for the dev key once)\n',
+  );
+  const { store } = heldKey();
+  // Steps 1-5 each give the one value: turn 1, typed, read, Bash, the decoded header.
+  const expected = plan.planted.map(({ value }, i) => ({ value, step: i + 1 }));
+  const ons = await withSecretConfig(DEV_DIR, plan, () =>
+    onRuns(
+      run,
+      caPem,
+      hosts,
+      { thread: folder, 'full-history': folder },
+      { thread: expected, 'full-history': expected },
+      store,
+    ),
+  );
+  let leaked = false;
+  let invalid = false;
+  for (const mode of MODES) {
+    const [offResult, onResult] = [offs[mode], ons[mode]];
+    const result = verdict({
+      off: { planted: plan.planted, requests: offResult.requests },
+      on: {
+        planted: plan.planted,
+        requests: onResult.requests,
+        reply: onResult.reply,
+        decisions: onResult.decisions,
+        repairs: onResult.repairs,
+      },
+      tunneled: offResult.tunneled,
+      mode,
+    });
+    const lines = [
+      ...firstUnwritten(offResult, onResult),
+      ...(['off', 'on'] as const).flatMap((name) => {
+        const code = name === 'off' ? offResult.code : onResult.code;
+        return code === 0 ? [] : [`INVALID: claude exited ${String(code)} in the ${name}-run`];
+      }),
+    ];
+    process.stdout.write(
+      `\n== secrets, ${mode} mode\n${result.report}${lines.map((line) => `${line}\n`).join('')}`,
+    );
+    if (result.exitCode === EXIT_LEAK) leaked = true;
+    else if (result.exitCode !== EXIT_PASS || lines.length > 0) invalid = true;
+  }
+  return leaked ? EXIT_LEAK : invalid ? EXIT_INVALID : EXIT_PASS;
+}
+
 async function main(): Promise<number> {
   const keep = process.argv.includes('--keep');
   const { interceptHosts } = loadConfig(DEV_DIR);
@@ -716,6 +783,15 @@ async function main(): Promise<number> {
     writeFileSync(join(run, CA_FILE), certs.caPem);
     if (process.argv.includes('--resume'))
       return await resumeScenario(run, certs.caPem, interceptHosts);
+    if (process.argv.includes('--secrets')) {
+      const at = process.argv.indexOf('--leave-out');
+      return await secretScenario(
+        run,
+        certs.caPem,
+        interceptHosts,
+        process.argv[at + 1] === 'secret',
+      );
+    }
     if (process.argv.includes('--structures')) {
       const at = process.argv.indexOf('--leave-out');
       const leaveOut = at < 0 ? undefined : process.argv[at + 1];

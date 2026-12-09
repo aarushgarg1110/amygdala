@@ -48,20 +48,34 @@ export function secretForms(value: string): readonly string[] {
   return [...new Set(forms)].sort((a, b) => b.length - a.length);
 }
 
-/** Finds listed secrets in any of their text forms; hex in any letter case. */
-export function createSecretDetector(options: {
-  readonly name: string;
-  readonly prefix: string;
-  readonly secrets: readonly Secret[];
-}): Detector {
-  const searches = options.secrets.flatMap(({ name, value }) => [
+const searchesFor = (secrets: readonly Secret[]) =>
+  secrets.flatMap(({ name, value }) => [
     { name, regex: new RegExp(secretForms(value).map(escapeRegExp).join('|'), 'g') },
     { name, regex: new RegExp(Buffer.from(value, 'utf8').toString('hex'), 'gi') },
   ]);
+
+/**
+ * Finds listed secrets in any of their text forms; hex in any letter case. `secrets` and
+ * `revision` let a reload swap them while running (#134): the searches are rebuilt when the
+ * revision moves, and the same revision tells the scanner to drop its cache (#127).
+ */
+export function createSecretDetector(options: {
+  readonly name: string;
+  readonly prefix: string;
+  readonly secrets: () => readonly Secret[];
+  readonly revision: () => number;
+}): Detector {
+  let builtFor = options.revision();
+  let searches = searchesFor(options.secrets());
   return {
     name: `secret:${options.name}`,
     prefix: options.prefix,
+    revision: options.revision,
     find(text: string): readonly Span[] {
+      if (options.revision() !== builtFor) {
+        builtFor = options.revision();
+        searches = searchesFor(options.secrets());
+      }
       const found = searches.flatMap(({ name, regex }) =>
         [...text.matchAll(regex)].map((match) => ({
           start: match.index,

@@ -15,7 +15,8 @@ const detector = () =>
   createSecretDetector({
     name: 'passwords',
     prefix: 'SECRET',
-    secrets: [ONE, TWO, THREE, SLASHY],
+    secrets: () => [ONE, TWO, THREE, SLASHY],
+    revision: () => 0,
   });
 const b64 = (text: string) => Buffer.from(text).toString('base64');
 
@@ -94,7 +95,8 @@ describe('secret detector', () => {
     const overlapping = createSecretDetector({
       name: 'passwords',
       prefix: 'SECRET',
-      secrets: [TWO, { name: 'amygdala-secret/other', value: 'horse-battery-staple' }],
+      secrets: () => [TWO, { name: 'amygdala-secret/other', value: 'horse-battery-staple' }],
+      revision: () => 0,
     });
 
     // Act
@@ -108,7 +110,11 @@ describe('secret detector', () => {
     const nested = createSecretDetector({
       name: 'passwords',
       prefix: 'SECRET',
-      secrets: [TWO, { name: 'amygdala-secret/longer', value: 'correct-horse-battery-staple' }],
+      secrets: () => [
+        TWO,
+        { name: 'amygdala-secret/longer', value: 'correct-horse-battery-staple' },
+      ],
+      revision: () => 0,
     });
     const spans = nested.find('x correct-horse-battery-staple y');
     expect(spans.map(({ start, end, canonical }) => [start, end, canonical])).toEqual([
