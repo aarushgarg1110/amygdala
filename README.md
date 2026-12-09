@@ -149,7 +149,9 @@ its own or inside a longer string such as a basic-auth header. Inside a longer b
 or two characters at each edge also carry a neighbour's bits, so they stay. Every form of one secret
 shares the start of its placeholder, and commands get the real value back. A value shorter than 8
 characters, an item whose Keychain dialog you deny, or no item at all under the prefix stops the
-start, naming the item, never its value.
+start, naming the item, never its value. After adding, changing or removing an item, run
+`amygdala secrets reload`: the running proxy reads them again and uses them on the next request, with
+no restart and no password dialog.
 
 An item made as above can be read by any program running as you, Claude's commands included:
 amygdala keeps secrets from leaving for Anthropic, not from programs on your Mac. To be asked
@@ -224,6 +226,7 @@ AMYGDALA_DIR=~/.amygdala-dev amygdala init   # a separate sandbox; give it the c
 npm run wire-test                            # IDs on every route, in both of Claude Code's modes
 npm run wire-test -- --resume                # placeholders come back after a restart and --resume
 npm run wire-test -- --structures            # listed structures, another spelling, a salt, a CXSMILES block
+npm run wire-test -- --secrets               # a Keychain secret, plain, by file, by Bash, in a basic-auth header
 npm run bench                                # what the proxy costs per request
 ```
 

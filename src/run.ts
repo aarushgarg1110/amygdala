@@ -7,7 +7,7 @@ import { AuditError } from './audit.ts';
 import { CertificateError } from './cert-store.ts';
 import { MintError, OpensslMinter } from './certs.ts';
 import { ConfigError, loadConfig } from './config.ts';
-import { ControlError } from './control.ts';
+import { ControlError, controlRequest } from './control.ts';
 import { dataDir, init, InitError, type InitDeps } from './init.ts';
 import type { Forward } from './intercept.ts';
 import { KeyError } from './key.ts';
@@ -127,6 +127,7 @@ Commands:
                  [--replace]   adds to list N; --replace swaps the whole list
              list
              remove <name>
+  secrets    reload    read the Keychain secrets again, with the proxy running
 
 Options:
   --help     Show this help
@@ -189,6 +190,7 @@ export async function main(
   if (command === 'stop') return runStop(rest, deps);
   if (command === 'shell-init') return runShellInit(rest, deps);
   if (command === 'denylist') return runDenylist(rest, deps);
+  if (command === 'secrets') return runSecrets(rest, deps);
   return run(args, deps);
 }
 
@@ -413,6 +415,33 @@ function addOptions(options: readonly string[]): AddOptions | Outcome {
     skipBad,
     replace,
   };
+}
+
+/** `secrets reload`: the running proxy reads its Keychain items again (#134); counts only. */
+async function runSecrets(args: readonly string[], deps: MainDeps): Promise<Outcome> {
+  const [verb, extra] = args;
+  if (verb !== 'reload') return usageError('secrets', 'reload');
+  if (extra !== undefined) return unknownOption('secrets reload', extra);
+  const dir = dataDir(deps.env);
+  if ((await queryStatus(dir)) === undefined) {
+    return {
+      exitCode: EXIT_FAILURE,
+      stdout: '',
+      stderr: "amygdala secrets: amygdala isn't running: amygdala start\n",
+    };
+  }
+  const reply = Object(await controlRequest(dir, { op: 'secrets-reload' })) as Record<
+    string,
+    unknown
+  >;
+  if (reply.ok !== true) {
+    return {
+      exitCode: EXIT_FAILURE,
+      stdout: '',
+      stderr: `amygdala secrets: ${String(reply.error)}\n`,
+    };
+  }
+  return { exitCode: 0, stdout: `secrets: ${String(reply.secrets)} in use\n`, stderr: '' };
 }
 
 /** `denylist add | list | remove`: the structures denylist mode protects (E2, decision 40). */
