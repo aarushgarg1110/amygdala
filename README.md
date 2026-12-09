@@ -99,6 +99,9 @@ A listed structure is matched by its InChIKey's first block, so another spelling
 stereo form or a tautomer that moves a hydrogen between nitrogen and oxygen still matches. Each
 spelling keeps its own placeholder and comes back as written.
 
+A CXSMILES block written after a structure (` |...|`: atom coordinates, enhanced stereo, data
+labels) goes inside that structure's placeholder, so it doesn't leave either.
+
 Export your compounds and add them:
 
 ```bash
@@ -158,8 +161,12 @@ your-registry-export | amygdala denylist add - --name registry --format smi
 - Values in words: a compound's name, a structure described in prose.
 - Structures under 8 heavy atoms, and structures written percent-encoded, in base64 or split across
   lines.
+- Structures written any other way than SMILES: molfiles, SDF records, InChI strings.
+- In `denylist` mode, a scaffold, a fragment or an unlisted analog of a listed structure: only
+  whole listed structures match.
 - In `denylist` mode, a tautomer that moves a hydrogen onto a carbon (keto/enol) of a listed
-  structure, and structures with a `*` atom (they have no InChIKey).
+  structure, unless that form is on the list too (add the forms your tools write, such as RDKit's
+  canonical tautomer), and structures with a `*` atom (they have no InChIKey).
 - A local command that sends a real value somewhere else, such as `curl` to a web service: commands
   run on real values by design.
 - Services that MCP servers and plugins reach on their own: amygdala passes those connections through
@@ -179,7 +186,7 @@ every value, the second none, in plain text, hex, base64, URL or JSON form.
 AMYGDALA_DIR=~/.amygdala-dev amygdala init   # a separate sandbox; give it the customer-id pattern and port = 47071
 npm run wire-test                            # IDs on every route, in both of Claude Code's modes
 npm run wire-test -- --resume                # placeholders come back after a restart and --resume
-npm run wire-test -- --structures            # listed structures, another spelling and a salt
+npm run wire-test -- --structures            # listed structures, another spelling, a salt, a CXSMILES block
 npm run bench                                # what the proxy costs per request
 ```
 

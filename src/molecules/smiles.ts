@@ -1,5 +1,6 @@
 import type { Detector, Span } from '../engine/detector.ts';
 import { candidatesIn, MIN_HEAVY_ATOMS } from './candidates.ts';
+import { cxBlockEnd } from './cx.ts';
 import type { Molecule, Molecules } from './molecules.ts';
 
 /** `all`: every structure is protected. `denylist`: only listed ones (the default, decision 39). */
@@ -41,13 +42,24 @@ export function createSmilesDetector(options: SmilesOptions): Detector {
     prefix: options.prefix,
     find(text: string): readonly Span[] {
       const spans: Span[] = [];
+      let covered = 0;
       for (const readings of candidatesIn(text)) {
         for (const reading of readings) {
+          // A run inside a block already covered is part of that placeholder (#118); the run's
+          // first reading starts earliest, so this skips the whole run.
+          if (reading.start < covered) break;
           const molecule = options.molecules.read(reading.smiles, read);
           if (molecule === undefined) continue;
           // The first reading RDKit can read decides, so a retry never claims a smaller piece.
           if (protects(molecule)) {
-            spans.push({ start: reading.start, end: reading.end, canonical: molecule.canonical });
+            const blockEnd = cxBlockEnd(text, reading.end);
+            const end = blockEnd ?? reading.end;
+            // A block's atom numbers follow its own spelling's atom order, so only the same
+            // spelling may share its placeholder; one without a block keys on RDKit's form.
+            const canonical =
+              blockEnd === undefined ? molecule.canonical : text.slice(reading.start, end);
+            spans.push({ start: reading.start, end, canonical });
+            covered = end;
           }
           break;
         }

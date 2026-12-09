@@ -14,6 +14,12 @@ export const CAFFEINE_SPELLINGS = [
   'O=C1N(C)C(=O)c2c(ncn2C)N1C',
 ];
 export const IBUPROFEN = 'CC(C)Cc1ccc(cc1)C(C)C(=O)O';
+/** Ibuprofen with one stereo centre (atom 10), and as CXSMILES with an enhanced stereo group. */
+export const STEREO_IBUPROFEN = 'CC(C)Cc1ccc(cc1)[C@@H](C)C(=O)O';
+export const IBUPROFEN_CX = `${STEREO_IBUPROFEN} |&1:10|`;
+/** Aspirin as RDKit 2026.03's MolToCXSmiles writes it after reading a molfile: 2D coordinates. */
+export const ASPIRIN_COORDS =
+  'CC(=O)Oc1ccccc1C(=O)O |(-3.8123,-1.2868,;-2.6987,-0.2818,;-3.0122,1.185,;-1.2716,-0.7438,;-0.158,0.2612,;-0.4715,1.7281,;0.642,2.733,;2.0691,2.2711,;2.3827,0.8043,;1.2691,-0.2007,;1.5826,-1.6676,;3.0097,-2.1295,;0.469,-2.6725,)|';
 export const S_IBUPROFEN = 'C[C@H](C(=O)O)c1ccc(CC(C)C)cc1';
 export const R_IBUPROFEN = 'C[C@@H](C(=O)O)c1ccc(CC(C)C)cc1';
 export const HYDROXYZINE = 'C1CN(CCN1CCOCCO)C(C2=CC=CC=C2)C3=CC=C(C=C3)Cl';
