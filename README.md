@@ -186,7 +186,7 @@ every value, the second none, in plain text, hex, base64, URL or JSON form.
 AMYGDALA_DIR=~/.amygdala-dev amygdala init   # a separate sandbox; give it the customer-id pattern and port = 47071
 npm run wire-test                            # IDs on every route, in both of Claude Code's modes
 npm run wire-test -- --resume                # placeholders come back after a restart and --resume
-npm run wire-test -- --structures            # listed structures, another spelling and a salt
+npm run wire-test -- --structures            # listed structures, another spelling, a salt, a CXSMILES block
 npm run bench                                # what the proxy costs per request
 ```
 
