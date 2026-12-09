@@ -238,6 +238,9 @@ export function formatStatus(status: Status): string {
             ? 'molecules all mode: every structure'
             : `molecules denylist mode: ${String(status.structures.denylist)} listed`,
         ]),
+    ...(status.secrets === undefined
+      ? []
+      : [`secrets   ${String(status.secrets)} from the Keychain`]),
     `requests  ${String(requests.tokenized)} tokenized, ${String(requests.forwarded)} forwarded, ${String(requests.blocked)} blocked`,
     `hits      ${hits.length === 0 ? 'none' : hits.join(', ')}`,
     '',

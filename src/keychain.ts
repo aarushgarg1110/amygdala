@@ -16,11 +16,11 @@ export interface SecretStore {
 export const KEYCHAIN_SERVICE = 'amygdala';
 /** The host certificate's key: a service of its own, so renewing it can't touch the main key. */
 export const TLS_KEY_SERVICE = 'amygdala-tls';
-const SECURITY = '/usr/bin/security';
+export const SECURITY = '/usr/bin/security';
 // security's exit statuses, measured on 11-20: no such item; it already exists; a dialog was denied.
-const ITEM_NOT_FOUND = 44;
+export const ITEM_NOT_FOUND = 44;
 const DUPLICATE_ITEM = 45;
-const USER_CANCELED = 128;
+export const USER_CANCELED = 128;
 // security -i splits its input like a shell, so a value holding one of these would need escaping.
 const UNQUOTABLE = /["\\\n\r]/;
 

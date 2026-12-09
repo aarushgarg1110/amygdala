@@ -18,6 +18,9 @@ import { loadKey } from './key.ts';
 import type { SecretStore } from './keychain.ts';
 import { removeList, writeList } from './molecules/denylist.ts';
 import { prepareSmiles, type PreparedSmiles } from './molecules/prepare.ts';
+import { createSecretDetector } from './secrets/detector.ts';
+import { readSecrets } from './secrets/read.ts';
+import { KeychainSecrets, type SecretSource } from './secrets/source.ts';
 import type { RDKitModule } from './molecules/rdkit.ts';
 import type { SmilesMode } from './molecules/smiles.ts';
 import { LISTEN_HOST, startProxy, type Proxy } from './proxy.ts';
@@ -49,6 +52,8 @@ export interface Status {
   readonly detectors: readonly string[];
   /** The smiles detector's mode and denylist size, when one is configured (3.6). */
   readonly structures?: { readonly mode: SmilesMode; readonly denylist: number };
+  /** How many Keychain secrets the secret detector holds, when one is configured; never names. */
+  readonly secrets?: number;
   readonly requests: Readonly<Record<Decision['action'], number>>;
   readonly hits: Readonly<Record<string, number>>;
 }
@@ -73,6 +78,8 @@ export interface ServeDeps {
   readonly now?: () => Date;
   /** Loads RDKit for a smiles detector: the molecules folder unless a test says otherwise. */
   readonly loadRDKit?: () => Promise<RDKitModule>;
+  /** Where a secret detector reads its items: the Keychain unless a test says otherwise. */
+  readonly secrets?: SecretSource;
 }
 
 export interface Running {
@@ -249,6 +256,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   // Known once the key is read, since the smiles detector matches its denylist with the key.
   let detectorNames: readonly string[] = [];
   let prepared: PreparedSmiles | undefined;
+  let secretCount: number | undefined;
   let change: DenylistChange;
   const audit = openAudit(dir);
   // A line that can't be written is said on stderr, then thrown: what it describes mustn't happen.
@@ -306,9 +314,26 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
       config.smiles === undefined
         ? undefined
         : await prepareSmiles(dir, config.smiles, deps.loadRDKit);
+    // Secrets too, so a start refused for one of them asks no password (decision 46).
+    const secrets =
+      config.secret === undefined
+        ? undefined
+        : readSecrets(deps.secrets ?? new KeychainSecrets(), config.secret.servicePrefix);
     const key = loadKey(dir, deps.store);
-    const detectors =
-      smiles === undefined ? config.detectors : [...config.detectors, smiles.detector(key)];
+    const detectors = [
+      ...config.detectors,
+      ...(smiles === undefined ? [] : [smiles.detector(key)]),
+      ...(config.secret === undefined || secrets === undefined
+        ? []
+        : [
+            createSecretDetector({
+              name: config.secret.name,
+              prefix: config.secret.prefix,
+              secrets,
+            }),
+          ]),
+    ];
+    secretCount = secrets?.length;
     detectorNames = [...detectors.map((detector) => detector.name), OWN_KEY_DETECTOR];
     prepared = smiles;
     const changed = (entry: Readonly<Record<string, unknown>>) => {
@@ -364,6 +389,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
     ...(smilesNow === undefined
       ? {}
       : { structures: { mode: smilesNow.mode, denylist: smilesNow.entries() } }),
+    ...(secretCount === undefined ? {} : { secrets: secretCount }),
     requests,
     hits,
   });

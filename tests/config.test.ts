@@ -413,7 +413,30 @@ prefix = "MOL"
 
 // E6a (#133): the secret detector's config entry.
 describe('config: secret detector', () => {
-  test.todo(
-    'reads a secret entry with its default service prefix, and refuses a second one or an unknown key (9)',
-  );
+  test('reads a secret entry with its default service prefix, and refuses a second one or an unknown key (9)', () => {
+    // Assemble
+    const base =
+      '[[detectors]]\nkind = "pattern"\nname = "id"\nprefix = "CUST"\npattern = \'CUST-\\d{4,}\'\n';
+    const entry = '\n[[detectors]]\nkind = "secret"\nname = "passwords"\nprefix = "SECRET"\n';
+
+    // Act
+    const config = parseConfig(`${base}${entry}`, '/c.toml');
+    const custom = parseConfig(`${base}${entry}service_prefix = "mine/"\n`, '/c.toml');
+
+    // Assert
+    expect(config.secret).toEqual({
+      kind: 'secret',
+      name: 'passwords',
+      prefix: 'SECRET',
+      servicePrefix: 'amygdala-secret/',
+    });
+    expect(custom.secret?.servicePrefix).toBe('mine/');
+    expect(() =>
+      parseConfig(
+        `${base}${entry}${entry.replace('passwords', 'more').replace('SECRET', 'PASS')}`,
+        '/c.toml',
+      ),
+    ).toThrow('only one secret detector is allowed');
+    expect(() => parseConfig(`${base}${entry}value = "x"\n`, '/c.toml')).toThrow('value');
+  });
 });

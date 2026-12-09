@@ -128,5 +128,13 @@ describe('session note on shared starts', () => {
 
 // E6a (#133): the session note names secret placeholders.
 describe('session note with secrets', () => {
-  test.todo('lists SECRET_ placeholders as a password or other secret (12)');
+  test('lists SECRET_ placeholders as a password or other secret (12)', () => {
+    const config = parseConfig(
+      `${PATTERN}\n[[detectors]]\nkind = "secret"\nname = "pw"\nprefix = "SECRET"\n`,
+      '/c.toml',
+    );
+    expect(sessionNote(config)).toContain(
+      '- SECRET_ followed by 12 letters and digits: a password or other secret',
+    );
+  });
 });
