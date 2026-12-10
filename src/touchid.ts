@@ -14,7 +14,8 @@ const EXIT_EXISTS = 4;
 const EXIT_NO_SCREEN = 5;
 const EXIT_CANCELED = 128;
 const KEY_HEX = /^[0-9a-f]{64}$/;
-const NOT_BUILT = 'not built: npm run add-touchid';
+/** Why Touch ID can't be used when the add-on was never built; the advice differs from the rest. */
+export const NOT_BUILT = 'not built: npm run add-touchid';
 
 /** The helper refused or failed; the message never holds the key. */
 export class TouchIdError extends Error {
@@ -95,3 +96,19 @@ export function unwrapKey(
       );
   }
 }
+
+/** The three helper calls, as one dependency that init, the store and `key` can be handed. */
+export interface TouchIdOps {
+  available(): Availability;
+  wrap(file: string, keyHex: string): void;
+  unwrap(file: string, reason: string): Unwrapped;
+}
+
+/** The real helper calls. */
+export const touchIdOps = (helper = TOUCHID_HELPER, run: Run = runProcess): TouchIdOps => ({
+  available: () => touchIdAvailable(helper, run),
+  wrap: (file, keyHex) => {
+    wrapKey(file, keyHex, helper, run);
+  },
+  unwrap: (file, reason) => unwrapKey(file, reason, helper, run),
+});

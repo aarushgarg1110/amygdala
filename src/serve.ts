@@ -15,7 +15,7 @@ import { OWN_KEY_DETECTOR } from './engine/detectors/own-key.ts';
 import { isRecord } from './engine/stream.ts';
 import { createInterceptor, forwarder, type Forward } from './intercept.ts';
 import { loadKey } from './key.ts';
-import type { SecretStore } from './keychain.ts';
+import type { SecretStore, Unlock } from './keychain.ts';
 import { removeList, writeList } from './molecules/denylist.ts';
 import { prepareSmiles, type PreparedSmiles } from './molecules/prepare.ts';
 import { createSecretDetector } from './secrets/detector.ts';
@@ -25,6 +25,7 @@ import type { RDKitModule } from './molecules/rdkit.ts';
 import type { SmilesMode } from './molecules/smiles.ts';
 import { LISTEN_HOST, startProxy, type Proxy } from './proxy.ts';
 import { createScrubber, type Decision } from './scrub.ts';
+import { NOT_BUILT } from './touchid.ts';
 
 export { CONTROL_SOCKET } from './control.ts';
 // Owner only: the socket will carry what `watch` shows, which is the user's whole conversation.
@@ -54,6 +55,8 @@ export interface Status {
   readonly structures?: { readonly mode: SmilesMode; readonly denylist: number };
   /** How many Keychain secrets the secret detector holds, when one is configured; never names. */
   readonly secrets?: number;
+  /** How the key was unlocked, when the store can tell (decision 47). */
+  readonly unlock?: Unlock;
   readonly requests: Readonly<Record<Decision['action'], number>>;
   readonly hits: Readonly<Record<string, number>>;
 }
@@ -63,6 +66,15 @@ const isStatus = (value: unknown): value is Status =>
   value.running === true &&
   typeof value.pid === 'number' &&
   typeof value.port === 'number';
+
+/** The start log's line when Touch ID couldn't unlock the key and the Keychain did (decision 47). */
+export function fallbackLine(why: string): string {
+  const advice =
+    why === NOT_BUILT
+      ? 'run `npm run add-touchid`'
+      : 'run `amygdala key touch-id` to make a new one';
+  return `the Touch ID key can't be used here (${why}): unlocked with the Keychain password; ${advice}`;
+}
 
 export interface ServeDeps {
   /** The main key's store: reading it shows the password dialog (Q15). */
@@ -257,6 +269,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   let detectorNames: readonly string[] = [];
   let prepared: PreparedSmiles | undefined;
   let secretCount: number | undefined;
+  let unlock: Unlock | undefined;
   let reload: () => object;
   let change: DenylistChange;
   const audit = openAudit(dir);
@@ -324,6 +337,10 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
       config.secret === undefined ? undefined : readSecrets(source, config.secret.servicePrefix);
     let secretRevision = 0;
     const key = loadKey(dir, deps.store);
+    unlock = deps.store.unlockOf?.(dir);
+    if (unlock?.via === 'keychain' && unlock.fallback !== undefined) {
+      deps.log(fallbackLine(unlock.fallback));
+    }
     const detectors = [
       ...config.detectors,
       ...(smiles === undefined ? [] : [smiles.detector(key)]),
@@ -413,6 +430,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
       ? {}
       : { structures: { mode: smilesNow.mode, denylist: smilesNow.entries() } }),
     ...(secretCount === undefined ? {} : { secrets: secretCount }),
+    ...(unlock === undefined ? {} : { unlock }),
     requests,
     hits,
   });

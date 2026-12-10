@@ -30,11 +30,13 @@ git clone https://github.com/aarushgarg1110/amygdala.git
 cd amygdala
 npm ci && npm run build && npm link
 npm run add-molecules          # only if you protect chemical structures (installs RDKit)
+npm run add-touchid            # only if you want Touch ID (needs Xcode's command-line tools)
 amygdala init                  # the key and certificates; macOS asks for your password
 ```
 
 When the Keychain asks, enter your password and click **Allow**, never **Always Allow**: amygdala
-asks every time it reads its key, so no other program can read it silently.
+asks every time it reads its key, so no other program can read it silently. With Touch ID set up
+([below](#unlock-with-touch-id)), it asks for your finger instead.
 
 Then say what to protect in `~/.amygdala/config.toml`:
 
@@ -158,6 +160,29 @@ amygdala keeps secrets from leaving for Anthropic, not from programs on your Mac
 before every read, set the item's access to "Confirm before allowing access" in Keychain Access;
 amygdala's start then shows that dialog too.
 
+## Unlock with Touch ID
+
+On a Mac with a Secure Enclave (every Apple-silicon Mac, and Intel Macs with a T2 chip), amygdala
+can unlock its key with Touch ID instead of the Keychain password:
+
+```bash
+npm run add-touchid      # builds a small helper from source; needs Xcode's command-line tools
+amygdala init            # a new data folder: the key goes under Touch ID as well
+amygdala key touch-id    # an existing one: asks for the Keychain password one last time
+```
+
+The key is wrapped under a key that never leaves this Mac's Secure Enclave, in `key.touchid` in the
+data folder. When the proxy starts, macOS asks for your finger, your Apple Watch or your Mac
+password, in a prompt from `amygdala-touchid` that says "unlock amygdala's key". The Keychain item
+stays as the backup: amygdala reads it, with the password dialog, only when the Touch ID key can't
+be used on this Mac (a new Mac, a reset Secure Enclave, a damaged file, the helper not built), and
+`amygdala status` says so. If you cancel the prompt, the proxy doesn't start; it never asks for the
+password instead. `amygdala key password` goes back to the password dialog.
+
+Like the password dialog, the prompt shows on this Mac's screen only, so a start from your phone or
+over SSH waits for you or stops. Any program running as you can show a lookalike prompt: amygdala
+asks only when the proxy starts, so cancel a prompt that comes at any other time.
+
 ## Commands
 
 | Command                                   | What it does                                                         |
@@ -169,6 +194,7 @@ amygdala's start then shows that dialog too.
 | `amygdala shell-init zsh`                 | Print the `claude` function                                          |
 | `amygdala note`                           | Print the note a protected session starts with                       |
 | `amygdala denylist add \| list \| remove` | Manage the structures `denylist` mode protects                       |
+| `amygdala key touch-id \| password`       | Unlock the key with Touch ID, or with the Keychain password again    |
 
 `AMYGDALA_DIR` points every command at another data folder; the default is `~/.amygdala`.
 
