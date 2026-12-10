@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { basename, extname, resolve } from 'node:path';
+import { basename, extname, join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { AgentError, start, stop, type AgentDeps } from './agent.ts';
 import { AuditError } from './audit.ts';
@@ -10,8 +10,8 @@ import { ConfigError, loadConfig } from './config.ts';
 import { ControlError, controlRequest } from './control.ts';
 import { dataDir, init, InitError, type InitDeps } from './init.ts';
 import type { Forward } from './intercept.ts';
-import { KeyError } from './key.ts';
-import { KeychainError, MacKeychain, tlsKeyStore } from './keychain.ts';
+import { KeyError, loadKey } from './key.ts';
+import { KeychainError, MacKeychain, tlsKeyStore, type SecretStore } from './keychain.ts';
 import { DenylistError } from './molecules/denylist.ts';
 import { addList, ImportError, listLists, removeNamed } from './molecules/import.ts';
 import { SmilesError } from './molecules/prepare.ts';
@@ -21,6 +21,8 @@ import { sessionNote } from './note.ts';
 import { runProcess } from './process.ts';
 import { refusingFunction, SHELLS, setupLine, shellFunction } from './shell.ts';
 import { queryStatus, serve, ServeError, type Running, type Status } from './serve.ts';
+import { TouchIdError, touchIdOps } from './touchid.ts';
+import { TOUCHID_FILE, TouchIdStore } from './touchid-store.ts';
 
 /** What a command prints and the code it exits with; the entry point does the writing. */
 export interface Outcome {
@@ -32,14 +34,22 @@ export interface Outcome {
 /** What commands reach outside themselves through, so tests can hand in their own. */
 export interface Deps extends InitDeps {
   readonly env: Readonly<Record<string, string | undefined>>;
+  /** The Keychain item itself, which `key touch-id` wraps (the store reads through Touch ID). */
+  readonly keychain?: SecretStore;
 }
 
-const realDeps = (): Deps => ({
-  env: process.env,
-  store: new MacKeychain(),
-  tlsKeys: tlsKeyStore(),
-  minter: new OpensslMinter(),
-});
+const realDeps = (): Deps => {
+  const keychain = new MacKeychain();
+  const touchId = touchIdOps();
+  return {
+    env: process.env,
+    store: new TouchIdStore(keychain, touchId),
+    keychain,
+    touchId,
+    tlsKeys: tlsKeyStore(),
+    minter: new OpensslMinter(),
+  };
+};
 
 /** What the long-running commands reach outside themselves through, as well. */
 export interface MainDeps extends Deps {
@@ -96,6 +106,7 @@ const REFUSALS = [
   InputError,
   ImportError,
   ControlError,
+  TouchIdError,
 ];
 
 /**
@@ -114,7 +125,8 @@ const USAGE = `Usage: amygdala <command>
 Keeps confidential strings out of what Claude Code sends to Anthropic. Pre-alpha: nothing works yet.
 
 Commands:
-  init       Create the data folder, its key in the Keychain and a default config
+  init       Create the data folder, its key in the Keychain (and under Touch ID once
+             npm run add-touchid has built it) and a default config
   start      Turn the proxy on now and at every login (a macOS LaunchAgent)
   stop       Turn it off now and at login
   status     Say whether the proxy is running, and what it has seen
@@ -128,6 +140,8 @@ Commands:
              list
              remove <name>
   secrets    reload    read the Keychain secrets again, with the proxy running
+  key        touch-id  unlock the key with Touch ID; the Keychain item stays the backup
+             password  unlock it with the Keychain password again
 
 Options:
   --help     Show this help
@@ -165,6 +179,7 @@ export function run(args: readonly string[], deps: Deps = realDeps()): Outcome {
   }
   if (command === 'init') return runInit(rest, deps);
   if (command === 'note') return runNote(rest, deps);
+  if (command === 'key') return runKey(rest, deps);
   return {
     exitCode: EXIT_USAGE,
     stdout: '',
@@ -227,11 +242,19 @@ async function runServe(options: readonly string[], deps: MainDeps): Promise<Out
 }
 
 /** What `status` prints for a running proxy. */
+const unlockText = (unlock: NonNullable<Status['unlock']>): string => {
+  if (unlock.via === 'touch-id') return 'Touch ID';
+  return unlock.fallback === undefined
+    ? 'Keychain password'
+    : `Keychain password (Touch ID unusable: ${unlock.fallback})`;
+};
+
 export function formatStatus(status: Status): string {
   const { requests } = status;
   const hits = Object.entries(status.hits).map(([name, count]) => `${name} ${String(count)}`);
   return [
     `running   pid ${String(status.pid)}, port ${String(status.port)}, since ${status.startedAt}, version ${status.version}`,
+    ...(status.unlock === undefined ? [] : [`key       ${unlockText(status.unlock)}`]),
     `detectors ${status.detectors.join(', ')}`,
     ...(status.structures === undefined
       ? []
@@ -357,6 +380,49 @@ function runInit(options: readonly string[], deps: Deps): Outcome {
     return { exitCode: EXIT_FAILURE, stdout: '', stderr: `amygdala init: ${reason}\n` };
   }
 }
+
+/** `key touch-id | password`: how the key unlocks (decision 47). The Keychain item always stays. */
+function runKey(args: readonly string[], deps: Deps): Outcome {
+  const [verb, extra] = args;
+  if ((verb !== 'touch-id' && verb !== 'password') || extra !== undefined) {
+    return usageError('key', 'say touch-id or password');
+  }
+  const dir = dataDir(deps.env);
+  const file = join(dir, TOUCHID_FILE);
+  if (verb === 'password') {
+    if (!existsSync(file)) return said('the key already unlocks with the Keychain password');
+    rmSync(file);
+    return said('the key now unlocks with the Keychain password');
+  }
+  const available = deps.touchId?.available() ?? { ok: false, reason: 'no Touch ID helper' };
+  if (!available.ok) return refused('key', `Touch ID is not available: ${available.reason}`);
+  const keychain = deps.keychain ?? deps.store;
+  // A temporary name, then a rename: an old or broken key.touchid is replaced in one step.
+  const temp = `${file}.new-${String(process.pid)}`;
+  try {
+    const key = Buffer.from(loadKey(dir, keychain)).toString('hex');
+    rmSync(temp, { force: true });
+    deps.touchId?.wrap(temp, key);
+    renameSync(temp, file);
+  } catch (error) {
+    const reason = refusalOf(error);
+    if (reason === undefined) throw error;
+    return refused('key', reason);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+  return said(
+    'the key now unlocks with Touch ID; the Keychain item stays as the backup\na running proxy keeps the key it has; the next start asks for Touch ID',
+  );
+}
+
+const said = (line: string): Outcome => ({ exitCode: 0, stdout: `${line}\n`, stderr: '' });
+
+const refused = (command: string, reason: string): Outcome => ({
+  exitCode: EXIT_FAILURE,
+  stdout: '',
+  stderr: `amygdala ${command}: ${reason}\n`,
+});
 
 const usageError = (command: string, message: string): Outcome => ({
   exitCode: EXIT_USAGE,

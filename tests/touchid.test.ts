@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { Run } from '../src/process.ts';
-import { touchIdAvailable, TouchIdError, unwrapKey, wrapKey } from '../src/touchid.ts';
+import { touchIdAvailable, TouchIdError, touchIdOps, unwrapKey, wrapKey } from '../src/touchid.ts';
 
 const KEY = 'ab'.repeat(32);
 // Any file that exists stands in for a built helper; the fake Run answers for it.
@@ -206,5 +206,27 @@ describe('unwrapKey', () => {
     expect(unwrapError?.message).not.toContain(KEY);
     expect(wrapError?.message).not.toContain(KEY);
     expect(wrapError?.message).not.toContain('cd'.repeat(32));
+  });
+});
+
+describe('touchIdOps', () => {
+  test('passes each call to the helper', () => {
+    // Arrange
+    const { calls, run } = helper(0, `${KEY}\n`);
+    const ops = touchIdOps(BUILT, run);
+
+    // Act
+    const available = ops.available();
+    ops.wrap('/data/key.touchid', KEY);
+    const unwrapped = ops.unwrap('/data/key.touchid', 'why');
+
+    // Assert
+    expect(available).toEqual({ ok: true });
+    expect(unwrapped).toEqual({ kind: 'key', hex: KEY });
+    expect(calls.map((call) => call.args)).toEqual([
+      ['available'],
+      ['wrap', '/data/key.touchid'],
+      ['unwrap', '/data/key.touchid', 'why'],
+    ]);
   });
 });

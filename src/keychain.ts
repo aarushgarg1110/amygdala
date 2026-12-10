@@ -10,7 +10,13 @@ export interface SecretStore {
   add(account: string, secret: string): void;
   /** Deletes the secret for `account`; nothing stored counts as deleted. */
   remove(account: string): void;
+  /** How the last read for `account` unlocked it, when the store can tell (decision 47). */
+  unlockOf?(account: string): Unlock | undefined;
 }
+
+/** How a read unlocked the key: Touch ID, or the Keychain, with why Touch ID couldn't be used. */
+export type Unlock =
+  { readonly via: 'touch-id' } | { readonly via: 'keychain'; readonly fallback?: string };
 
 /** The Keychain's service name for amygdala's keys; the account is the data folder's path. */
 export const KEYCHAIN_SERVICE = 'amygdala';

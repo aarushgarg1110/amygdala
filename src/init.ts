@@ -1,10 +1,15 @@
-import { mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ensureCertificates, type CertDeps } from './cert-store.ts';
 import { CONFIG_FILE, DEFAULT_CONFIG, loadInterceptHosts } from './config.ts';
 import { newKeyHex } from './key.ts';
 import type { SecretStore } from './keychain.ts';
+import { TouchIdError, type TouchIdOps } from './touchid.ts';
+import { TOUCHID_FILE } from './touchid-store.ts';
+
+const CREATED_KEY =
+  'created a key in the Keychain (macOS will ask for your password when amygdala starts)';
 
 /** Overrides the data folder; development uses ~/.amygdala-dev, never the real one. */
 export const DATA_DIR_ENV = 'AMYGDALA_DIR';
@@ -28,6 +33,31 @@ export function dataDir(env: Readonly<Record<string, string | undefined>>, home 
 /** What `init` reaches outside itself through: the main key's store, and the certificates'. */
 export interface InitDeps extends CertDeps {
   readonly store: SecretStore;
+  /** The Touch ID helper; without it the key lives in the Keychain alone (decision 47). */
+  readonly touchId?: TouchIdOps;
+}
+
+/** The line for a new key: wrapped under Touch ID too when this Mac can, else why not. */
+function newKeyLine(dir: string, key: string, touchId: TouchIdOps | undefined): string {
+  if (touchId === undefined) return CREATED_KEY;
+  const available = touchId.available();
+  if (!available.ok) return `${CREATED_KEY} · Touch ID not used: ${available.reason}`;
+  try {
+    touchId.wrap(join(dir, TOUCHID_FILE), key);
+  } catch (error) {
+    if (!(error instanceof TouchIdError)) throw error;
+    return `${CREATED_KEY} · Touch ID not used: ${error.message}`;
+  }
+  return 'created a key in the Keychain and under Touch ID (amygdala asks for your finger, Apple Watch or password when it starts)';
+}
+
+/** The line for a key already there; nothing is read, so nothing prompts. */
+function keptKeyLine(dir: string, touchId: TouchIdOps | undefined): string {
+  if (existsSync(join(dir, TOUCHID_FILE)))
+    return 'kept    the key in the Keychain and under Touch ID';
+  return touchId?.available().ok === true
+    ? 'kept    the key in the Keychain · run `amygdala key touch-id` to unlock it with Touch ID'
+    : 'kept    the key in the Keychain';
 }
 
 /**
@@ -51,12 +81,11 @@ export function init(dir: string, deps: InitDeps): string[] {
   }
   // By name only, so a rerun never makes macOS ask for the keychain password.
   if (store.has(dir)) {
-    lines.push('kept    the key in the Keychain');
+    lines.push(keptKeyLine(dir, deps.touchId));
   } else {
-    store.add(dir, newKeyHex());
-    lines.push(
-      'created a key in the Keychain (macOS will ask for your password when amygdala starts)',
-    );
+    const key = newKeyHex();
+    store.add(dir, key);
+    lines.push(newKeyLine(dir, key, deps.touchId));
   }
   const file = join(dir, CONFIG_FILE);
   if (statSync(file, { throwIfNoEntry: false }) === undefined) {
