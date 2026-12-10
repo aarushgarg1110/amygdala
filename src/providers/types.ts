@@ -5,6 +5,19 @@ import type { ChunkRestorer } from '../reply.ts';
 /** Embedded binary media kind counted in audit logs without tokenizing its payload. */
 export type MediaKind = 'image' | 'document';
 
+/** One pre-restore piece of an inbound model reply shown by `amygdala watch` (#157). */
+export type WatchDelta =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'thinking' }
+  | { readonly kind: 'tool_start'; readonly name: string }
+  | { readonly kind: 'tool_args'; readonly text: string };
+
+/** Pre-restore stream observer used by `amygdala watch` when watchers are connected (#157). */
+export interface ChunkObserver {
+  push(chunk: Buffer): void;
+  end(): void;
+}
+
 /** What RequestTokenizer needs from a provider: which fields stay untouched and how media is counted. */
 export interface RequestSchema {
   /** Blocks skipped as a whole (e.g. Claude's signed thinking blocks). */
@@ -34,4 +47,10 @@ export interface Provider extends RequestSchema, ReplyRestorer {
   readonly isModelRequest: (host: string, method: string, path: string) => boolean;
   /** Optionally appends amygdala's session note into a parsed model request body (#158). */
   readonly injectNote?: (body: unknown, note: string) => unknown;
+  /** Extracts the newest scrubbed turn from a parsed model request for `amygdala watch` (#157). */
+  readonly summarizeRequest?: (body: unknown) => string | undefined;
+  /** Observes a streamed (SSE) model reply before restoration for `amygdala watch` (#157). */
+  readonly createStreamObserver?: (emit: (delta: WatchDelta) => void) => ChunkObserver;
+  /** Observes a whole JSON model reply before restoration for `amygdala watch` (#157). */
+  readonly observeWholeReply?: (body: string, emit: (delta: WatchDelta) => void) => void;
 }
