@@ -122,7 +122,7 @@ export function refusalOf(error: unknown): string | undefined {
 
 const USAGE = `Usage: amygdala <command>
 
-Keeps confidential strings out of what Claude Code sends to Anthropic. Pre-alpha: nothing works yet.
+Keeps confidential strings out of what Claude Code sends to Anthropic.
 
 Commands:
   init       Create the data folder, its key in the Keychain (and under Touch ID once

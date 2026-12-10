@@ -14,6 +14,8 @@ export const DEFAULT_INTERCEPT_HOSTS: readonly string[] = [
   'api.anthropic.com',
   'mcp-proxy.anthropic.com',
   'claude.ai',
+  // Claude Code's own downloads; tunnelled unscanned until 12-10 (#150).
+  'downloads.claude.ai',
   'http-intake.logs.us5.datadoghq.com',
 ];
 // Every model request goes here, so a config that leaves it out protects nothing.
@@ -69,6 +71,7 @@ intercept_hosts = [
   "api.anthropic.com",
   "mcp-proxy.anthropic.com",
   "claude.ai",
+  "downloads.claude.ai",
   "http-intake.logs.us5.datadoghq.com",
 ]
 `;
