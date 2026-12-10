@@ -268,6 +268,15 @@ export function formatStatus(status: Status): string {
       : [`secrets   ${String(status.secrets)} from the Keychain`]),
     `requests  ${String(requests.tokenized)} tokenized, ${String(requests.forwarded)} forwarded, ${String(requests.blocked)} blocked`,
     `hits      ${hits.length === 0 ? 'none' : hits.join(', ')}`,
+    ...(status.unscanned === undefined
+      ? []
+      : [
+          `unscanned ${Object.entries(status.unscanned)
+            .map(([host, count]) => `${host} ${String(count)}`)
+            .join(
+              ', ',
+            )}: Anthropic hosts tunnelled unscanned; add them to intercept_hosts and run amygdala init`,
+        ]),
     '',
   ].join('\n');
 }

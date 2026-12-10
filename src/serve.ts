@@ -26,6 +26,7 @@ import type { SmilesMode } from './molecules/smiles.ts';
 import { LISTEN_HOST, startProxy, type Proxy } from './proxy.ts';
 import { createScrubber, type Decision } from './scrub.ts';
 import { NOT_BUILT } from './touchid.ts';
+import { tunnelRecorder } from './vendors.ts';
 
 export { CONTROL_SOCKET } from './control.ts';
 // Owner only: the socket will carry what `watch` shows, which is the user's whole conversation.
@@ -57,6 +58,8 @@ export interface Status {
   readonly secrets?: number;
   /** How the key was unlocked, when the store can tell (decision 47). */
   readonly unlock?: Unlock;
+  /** Tunnels to Anthropic hosts that aren't intercepted, by host: traffic nothing scanned (#152). */
+  readonly unscanned?: Readonly<Record<string, number>>;
   readonly requests: Readonly<Record<Decision['action'], number>>;
   readonly hits: Readonly<Record<string, number>>;
 }
@@ -75,6 +78,10 @@ export function fallbackLine(why: string): string {
       : 'run `amygdala key touch-id` to make a new one';
   return `the Touch ID key can't be used here (${why}): unlocked with the Keychain password; ${advice}`;
 }
+
+/** The status field for tunnelled vendor hosts, left out when there are none. */
+const unscannedOf = (counts: Readonly<Record<string, number>>) =>
+  Object.keys(counts).length === 0 ? {} : { unscanned: counts };
 
 export interface ServeDeps {
   /** The main key's store: reading it shows the password dialog (Q15). */
@@ -283,6 +290,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
     }
   };
   const hits: Record<string, number> = {};
+  const tunnels = tunnelRecorder(record, deps.log, now);
   // Filled in once the proxy is up; until then the socket answers NOT_YET.
   const live: {
     running?: { status: () => Status; change: DenylistChange; reload: () => object };
@@ -406,9 +414,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
       port: config.port,
       interceptHosts: config.interceptHosts,
       intercept: createInterceptor({ keyPem: certs.keyPem, certPem: certs.certPem, handler }),
-      onTunnel: (host, tunnelPort) => {
-        record({ time: now().toISOString(), action: 'tunneled', host, port: tunnelPort });
-      },
+      onTunnel: tunnels.onTunnel,
     });
   } catch (error) {
     // Nothing may stay listening after a refused start, the lock included.
@@ -433,6 +439,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
     ...(unlock === undefined ? {} : { unlock }),
     requests,
     hits,
+    ...unscannedOf(tunnels.unscanned()),
   });
   live.running = { status, change, reload };
   deps.log(
