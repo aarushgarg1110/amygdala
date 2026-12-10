@@ -7,9 +7,16 @@ import { PlaceholderCollisionError, TokenMap } from './engine/token-map.ts';
 import { tokenizeText } from './engine/tokenize.ts';
 import type { TrustOptions } from './engine/trust.ts';
 import type { Forward, Relay, RequestHandler } from './intercept.ts';
-import { PROVIDERS, providerForModelRequest } from './providers/registry.ts';
+import { PROVIDERS, providerForModelRequest, providerForVendorHost } from './providers/registry.ts';
 import type { Provider } from './providers/types.ts';
-import { restoringRelay } from './reply.ts';
+import { restoringRelay, type ReplyObserver } from './reply.ts';
+import type { WatchEvent } from './watch.ts';
+
+/** Minimal broadcaster surface used by createScrubber to emit live watch events (#157). */
+export interface WatchEmitter {
+  readonly hasWatchers: () => boolean;
+  readonly emit: (event: WatchEvent) => void;
+}
 
 /** Anthropic refuses Messages requests over 32 MB, so nothing valid is ever larger. */
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -48,6 +55,9 @@ export interface ScrubOptions {
   readonly providers?: readonly Provider[];
   /** Session note appended to outbound model requests for providers with `injectNote` (#158). */
   readonly sessionNote?: string;
+  /** Optional live watch broadcaster; zero cost when `hasWatchers()` is false (#157). */
+  readonly watch?: WatchEmitter;
+  readonly now?: () => Date;
 }
 
 type Body =
@@ -68,6 +78,8 @@ type Verdict =
       readonly action: 'forwarded' | 'tokenized';
       readonly reason: undefined;
       readonly send: Buffer;
+      /** Post-tokenization parsed JSON body (never raw or blocked), reused for `watch` (#157). */
+      readonly outBody?: unknown;
     });
 
 const blocked = (reason: string, thread: boolean): Verdict => ({
@@ -206,6 +218,7 @@ function judge({
     action: found ? 'tokenized' : 'forwarded',
     reason: undefined,
     send,
+    outBody,
     images,
     documents,
     thread,
@@ -232,6 +245,8 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
     providers.map((provider) => [provider.id, restoringRelay(map, options.trust, provider)]),
   );
   const limit = options.maxBodyBytes ?? MAX_BODY_BYTES;
+  const now = options.now ?? (() => new Date());
+  let nextId = 0;
   const scan = (text: string, hits: Hits) => {
     const result = tokenizeText(text, detectors, map);
     add(hits, result.hits);
@@ -248,9 +263,9 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
       rawPath,
       providers,
     );
+    const vendor = provider ?? providerForVendorHost(target.host, providers);
     const model = provider !== undefined;
     const tokenizer = (provider && tokenizers.get(provider.id)) ?? fallbackTokenizer;
-    const relay = provider ? relays.get(provider.id) : undefined;
     readBody(request, limit, (body) => {
       const hits: Hits = {};
       let path = UNSCANNED;
@@ -278,24 +293,78 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
           false,
         );
       }
+      const decision: Decision = {
+        host: target.host,
+        method: String(request.method),
+        path,
+        action: verdict.action,
+        reason: verdict.reason,
+        hits,
+        images: verdict.images,
+        documents: verdict.documents,
+        thread: verdict.thread,
+      };
       try {
-        options.report({
-          host: target.host,
-          method: String(request.method),
-          path,
-          action: verdict.action,
-          reason: verdict.reason,
-          hits,
-          images: verdict.images,
-          documents: verdict.documents,
-          thread: verdict.thread,
-        });
+        options.report(decision);
       } catch (error) {
         // A request that couldn't be recorded must not leave (B4); and an error thrown here would
         // otherwise go uncaught and take the proxy down.
         verdict = blocked((error as Error).message, verdict.thread);
       }
+      const id = ++nextId;
+      const { watch } = options;
+      if (watch?.hasWatchers()) {
+        const summary =
+          verdict.action !== 'blocked' && verdict.outBody !== undefined
+            ? provider?.summarizeRequest?.(verdict.outBody)
+            : undefined;
+        watch.emit({
+          type: 'out',
+          id,
+          time: now().toISOString(),
+          ...(vendor === undefined ? {} : { provider: vendor.id }),
+          model,
+          decision: {
+            ...decision,
+            action: verdict.action,
+            reason: verdict.reason,
+          },
+          ...(summary === undefined ? {} : { summary }),
+        });
+      }
       if (verdict.action !== 'blocked') {
+        let relay: Relay | undefined;
+        if (provider !== undefined) {
+          if (watch === undefined) {
+            relay = relays.get(provider.id);
+          } else {
+            const observe: ReplyObserver = {
+              isActive: () => watch.hasWatchers(),
+              onStart: () => {
+                watch.emit({
+                  type: 'in-start',
+                  id,
+                  time: now().toISOString(),
+                  provider: provider.id,
+                  host: target.host,
+                  path,
+                });
+              },
+              onDelta: (delta) => {
+                watch.emit({ type: 'in-delta', id, provider: provider.id, delta });
+              },
+              onEnd: () => {
+                watch.emit({
+                  type: 'in-end',
+                  id,
+                  time: now().toISOString(),
+                  provider: provider.id,
+                });
+              },
+            };
+            relay = restoringRelay(map, options.trust, provider, observe);
+          }
+        }
         options.forward(request, response, target, {
           body: verdict.send,
           ...(relay !== undefined ? { headers: READABLE, relay } : {}),

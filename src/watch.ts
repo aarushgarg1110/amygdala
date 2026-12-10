@@ -1,3 +1,7 @@
+import net from 'node:net';
+import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { CONTROL_SOCKET } from './control.ts';
 import { isRecord } from './engine/stream.ts';
 import { PLACEHOLDER_CANDIDATE } from './engine/tokenize.ts';
 import type { WatchDelta } from './providers/types.ts';
@@ -263,4 +267,155 @@ export function createWatchFormatter(options: WatchFilter = {}): (event: WatchEv
     }
     return closeLine();
   };
+}
+
+export interface WatchClientOptions extends WatchFilter {
+  readonly write: (text: string) => void;
+  readonly onSignals: (signals: readonly NodeJS.Signals[], stop: () => void) => void;
+}
+
+export type WatchClientOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly kind: 'not-running' }
+  | { readonly ok: false; readonly kind: 'error'; readonly message: string };
+
+type HandshakeResult =
+  | { readonly ok: true; readonly port: number; readonly pid: number }
+  | { readonly ok: false; readonly message: string };
+
+function parseHandshake(line: string): HandshakeResult {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return { ok: false, message: 'the running proxy gave no answer' };
+  }
+  if (!isRecord(value)) return { ok: false, message: 'the running proxy gave no answer' };
+  if (
+    value.ok === true &&
+    value.watching === true &&
+    typeof value.port === 'number' &&
+    typeof value.pid === 'number'
+  ) {
+    return { ok: true, port: value.port, pid: value.pid };
+  }
+  if (value.running === false) {
+    return { ok: false, message: 'proxy is still starting; try again in a moment' };
+  }
+  if (value.ok === false && typeof value.error === 'string') {
+    const message =
+      value.error === 'not a control request'
+        ? 'running proxy does not support watch: run amygdala stop && amygdala start'
+        : value.error;
+    return { ok: false, message };
+  }
+  return { ok: false, message: 'the running proxy gave no answer' };
+}
+
+function bannerText(port: number, pid: number, options: WatchFilter): string {
+  const color = options.color !== false;
+  const bold = (text: string) => (color ? `\x1b[1m${text}\x1b[0m` : text);
+  const dim = (text: string) => (color ? `\x1b[2m${text}\x1b[0m` : text);
+  const tags = [
+    ...(options.provider === undefined ? [] : [`provider=${options.provider}`]),
+    ...(options.modelOnly === true ? ['model-only'] : []),
+  ];
+  const scope = tags.length === 0 ? '' : ` [${tags.join(', ')}]`;
+  return `${bold('amygdala watch')}${dim(`  port ${String(port)} (pid ${String(pid)})${scope}  placeholders in yellow; Ctrl-C stops`)}\n`;
+}
+
+/** Subscribes to `control.sock` for `dir` and writes formatted live wire events until Ctrl-C or proxy stop. */
+export function watchStream(dir: string, options: WatchClientOptions): Promise<WatchClientOutcome> {
+  const socketPath = join(dir, CONTROL_SOCKET);
+  const format = createWatchFormatter(options);
+  const dim = (text: string) => (options.color !== false ? `\x1b[2m${text}\x1b[0m` : text);
+
+  return new Promise((resolve) => {
+    const client = net.connect(socketPath);
+    const decoder = new StringDecoder('utf8');
+    let buffer = '';
+    let settled = false;
+    let watching = false;
+
+    const finish = (outcome: WatchClientOutcome) => {
+      if (settled) return;
+      settled = true;
+      resolve(outcome);
+    };
+
+    const handleLine = (line: string) => {
+      if (line.length === 0) return;
+      if (!watching) {
+        const handshake = parseHandshake(line);
+        if (!handshake.ok) {
+          client.destroy();
+          finish({ ok: false, kind: 'error', message: handshake.message });
+          return;
+        }
+        watching = true;
+        options.write(bannerText(handshake.port, handshake.pid, options));
+        return;
+      }
+      const event = parseWatchEvent(line);
+      if (event === undefined) return;
+      const rendered = format(event);
+      if (rendered.length > 0) options.write(rendered);
+    };
+
+    const drainLines = () => {
+      let idx = buffer.indexOf('\n');
+      while (idx >= 0) {
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 1);
+        handleLine(line);
+        if (settled) return;
+        idx = buffer.indexOf('\n');
+      }
+    };
+
+    const onDisconnect = () => {
+      if (settled) return;
+      if (watching) {
+        options.write(`\n${dim('proxy stopped')}\n`);
+        finish({ ok: true });
+      } else {
+        finish({ ok: false, kind: 'error', message: 'the running proxy gave no answer' });
+      }
+    };
+
+    options.onSignals(['SIGINT', 'SIGTERM'], () => {
+      finish({ ok: true });
+      client.destroy();
+    });
+
+    client.on('connect', () => {
+      client.write(`${JSON.stringify({ op: 'watch' })}\n`);
+    });
+
+    client.on('data', (chunk: Buffer) => {
+      buffer += decoder.write(chunk);
+      drainLines();
+    });
+
+    client.on('end', () => {
+      buffer += decoder.end();
+      drainLines();
+      if (!settled && buffer.length > 0) {
+        handleLine(buffer);
+        buffer = '';
+      }
+      onDisconnect();
+    });
+
+    client.on('close', onDisconnect);
+
+    client.on('error', (error: NodeJS.ErrnoException) => {
+      if (settled) return;
+      if (!watching && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED')) {
+        finish({ ok: false, kind: 'not-running' });
+        return;
+      }
+      finish({ ok: false, kind: 'error', message: error.message });
+    });
+  });
 }

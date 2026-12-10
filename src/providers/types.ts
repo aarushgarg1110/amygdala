@@ -32,6 +32,10 @@ export interface RequestSchema {
 export interface ReplyRestorer {
   readonly createStreamRestorer: (map: TokenMap, trust?: TrustOptions) => ChunkRestorer;
   readonly restoreWholeReply: (body: string, map: TokenMap, trust?: TrustOptions) => string;
+  /** Observes a streamed (SSE) model reply before restoration for `amygdala watch` (#157). */
+  readonly createStreamObserver?: (emit: (delta: WatchDelta) => void) => ChunkObserver;
+  /** Observes a whole JSON model reply before restoration for `amygdala watch` (#157). */
+  readonly observeWholeReply?: (body: string, emit: (delta: WatchDelta) => void) => void;
 }
 
 /** One CLI/API vendor that amygdala can intercept, tokenize, and restore (#158). */
@@ -49,8 +53,4 @@ export interface Provider extends RequestSchema, ReplyRestorer {
   readonly injectNote?: (body: unknown, note: string) => unknown;
   /** Extracts the newest scrubbed turn from a parsed model request for `amygdala watch` (#157). */
   readonly summarizeRequest?: (body: unknown) => string | undefined;
-  /** Observes a streamed (SSE) model reply before restoration for `amygdala watch` (#157). */
-  readonly createStreamObserver?: (emit: (delta: WatchDelta) => void) => ChunkObserver;
-  /** Observes a whole JSON model reply before restoration for `amygdala watch` (#157). */
-  readonly observeWholeReply?: (body: string, emit: (delta: WatchDelta) => void) => void;
 }
