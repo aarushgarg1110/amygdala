@@ -6,18 +6,12 @@ import type { PatternConfig } from './engine/detectors/pattern.ts';
 import { isRecord } from './engine/stream.ts';
 import { DEFAULT_SMILES_MODE, SMILES_MODES, type SmilesConfig } from './molecules/smiles.ts';
 import { trustRule, type TrustOptions } from './engine/trust.ts';
+import { defaultInterceptHosts } from './providers/registry.ts';
 
 export const CONFIG_FILE = 'config.toml';
 
 /** The hosts whose traffic is decrypted and scanned; every other host is tunnelled untouched. */
-export const DEFAULT_INTERCEPT_HOSTS: readonly string[] = [
-  'api.anthropic.com',
-  'mcp-proxy.anthropic.com',
-  'claude.ai',
-  // Claude Code's own downloads; tunnelled unscanned until 12-10 (#150).
-  'downloads.claude.ai',
-  'http-intake.logs.us5.datadoghq.com',
-];
+export const DEFAULT_INTERCEPT_HOSTS: readonly string[] = defaultInterceptHosts();
 // Every model request goes here, so a config that leaves it out protects nothing.
 const API_HOST = 'api.anthropic.com';
 /** The proxy's port when the config names none; the dev sandbox sets its own (decision 36). */

@@ -6,14 +6,13 @@ import { isRecord } from './engine/stream.ts';
 import { PlaceholderCollisionError, TokenMap } from './engine/token-map.ts';
 import { tokenizeText } from './engine/tokenize.ts';
 import type { TrustOptions } from './engine/trust.ts';
-import type { Forward, RequestHandler } from './intercept.ts';
+import type { Forward, Relay, RequestHandler } from './intercept.ts';
+import { PROVIDERS, providerForModelRequest } from './providers/registry.ts';
+import type { Provider } from './providers/types.ts';
 import { restoringRelay } from './reply.ts';
 
 /** Anthropic refuses Messages requests over 32 MB, so nothing valid is ever larger. */
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
-// The only host whose model requests are rewritten; on any other host the same path is just scanned.
-const API_HOST = 'api.anthropic.com';
-const MODEL_PATH = /^\/v1\/messages(?:\/|$)/;
 // A model reply must arrive readable to be restored (the R1 and R5 recorders asked the same).
 const READABLE = { 'accept-encoding': 'identity' };
 // The decision's path when even the path couldn't be scanned: the raw one might hold a value.
@@ -45,6 +44,8 @@ export interface ScrubOptions {
   /** Which tools get real values back in their arguments (the config's [restore] table). */
   readonly trust?: TrustOptions;
   readonly maxBodyBytes?: number;
+  /** Registered providers used to match model requests and restore replies (#158). */
+  readonly providers?: readonly Provider[];
 }
 
 type Body =
@@ -202,9 +203,18 @@ function judge({ request, bytes, model, url, hits, scan, tokenizer }: Scanning):
 export function createScrubber(options: ScrubOptions): RequestHandler {
   const map = options.map ?? new TokenMap(options.key);
   const detectors = [...options.detectors, createOwnKeyDetector(options.key)];
-  const tokenizer = new RequestTokenizer(detectors, map);
+  const providers = options.providers ?? PROVIDERS;
+  const fallbackTokenizer = new RequestTokenizer(detectors, map);
+  const tokenizers = new Map<string, RequestTokenizer>(
+    providers.map((provider) => [
+      provider.id,
+      new RequestTokenizer(detectors, map, undefined, provider),
+    ]),
+  );
+  const relays = new Map<string, Relay>(
+    providers.map((provider) => [provider.id, restoringRelay(map, options.trust, provider)]),
+  );
   const limit = options.maxBodyBytes ?? MAX_BODY_BYTES;
-  const relay = restoringRelay(map, options.trust);
   const scan = (text: string, hits: Hits) => {
     const result = tokenizeText(text, detectors, map);
     add(hits, result.hits);
@@ -215,7 +225,15 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
     // Node's server sets both on every request it parses.
     const url = String(request.url);
     const rawPath = url.replace(/\?.*$/s, '');
-    const model = target.host === API_HOST && request.method === 'POST' && MODEL_PATH.test(rawPath);
+    const provider = providerForModelRequest(
+      target.host,
+      String(request.method),
+      rawPath,
+      providers,
+    );
+    const model = provider !== undefined;
+    const tokenizer = (provider && tokenizers.get(provider.id)) ?? fallbackTokenizer;
+    const relay = provider ? relays.get(provider.id) : undefined;
     readBody(request, limit, (body) => {
       const hits: Hits = {};
       let path = UNSCANNED;
@@ -253,7 +271,7 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
       if (verdict.action !== 'blocked') {
         options.forward(request, response, target, {
           body: verdict.send,
-          ...(model ? { headers: READABLE, relay } : {}),
+          ...(relay !== undefined ? { headers: READABLE, relay } : {}),
         });
       } else if (body.ok) block(response, verdict.reason, false);
       else if (!body.gone) block(response, verdict.reason, true);

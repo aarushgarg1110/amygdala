@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { createSecureContext } from 'node:tls';
 import { afterEach, describe, expect, test } from 'vitest';
 import {
+  CA_BUNDLE_FILE,
   CA_FILE,
   CertificateError,
   ensureCertificates,
@@ -310,7 +311,64 @@ describe('init with certificates', () => {
 });
 
 describe('CA bundle for non-Node clients (#158 PR 1)', () => {
-  test.skip('writes ca-bundle.pem containing upstream roots plus amygdala CA on fresh mint', () => {});
-  test.skip('recreates ca-bundle.pem if missing when keeping valid certificates', () => {});
-  test.skip('refreshes ca-bundle.pem when certificates are renewed', () => {});
+  const FAKE_ROOT = '-----BEGIN CERTIFICATE-----\nFAKE_ROOT\n-----END CERTIFICATE-----';
+
+  test('writes ca-bundle.pem containing upstream roots plus amygdala CA on fresh mint', () => {
+    const { dir, tlsKeys, minter: counted } = setUp();
+    ensureCertificates(dir, HOSTS, {
+      tlsKeys,
+      minter: counted,
+      upstreamCa: () => [FAKE_ROOT],
+    });
+    const bundlePath = join(dir, CA_BUNDLE_FILE);
+    expect(existsSync(bundlePath)).toBe(true);
+    expect(statSync(bundlePath).mode & 0o777).toBe(0o600);
+    const bundle = readFileSync(bundlePath, 'utf8');
+    const ca = readFileSync(join(dir, CA_FILE), 'utf8').trimEnd();
+    expect(bundle).toContain(FAKE_ROOT);
+    expect(bundle).toContain(ca);
+  });
+
+  test('recreates ca-bundle.pem if missing when keeping valid certificates', () => {
+    const { dir, tlsKeys, minter: counted } = setUp();
+    ensureCertificates(dir, HOSTS, {
+      tlsKeys,
+      minter: counted,
+      upstreamCa: () => [FAKE_ROOT],
+    });
+    unlinkSync(join(dir, CA_BUNDLE_FILE));
+    expect(existsSync(join(dir, CA_BUNDLE_FILE))).toBe(false);
+
+    const line = ensureCertificates(dir, HOSTS, {
+      tlsKeys,
+      minter: counted,
+      upstreamCa: () => [FAKE_ROOT],
+    });
+    expect(line).toMatch(/^kept {4}certificates/);
+    expect(counted.calls).toBe(1);
+    expect(readFileSync(join(dir, CA_BUNDLE_FILE), 'utf8')).toContain(
+      readFileSync(join(dir, CA_FILE), 'utf8').trimEnd(),
+    );
+  });
+
+  test('refreshes ca-bundle.pem when certificates are renewed', () => {
+    const { dir, tlsKeys, minter: counted } = setUp();
+    ensureCertificates(dir, HOSTS, {
+      tlsKeys,
+      minter: counted,
+      upstreamCa: () => [FAKE_ROOT],
+    });
+    const oldCa = readFileSync(join(dir, CA_FILE), 'utf8').trimEnd();
+
+    ensureCertificates(dir, [...HOSTS, 'example.org'], {
+      tlsKeys,
+      minter: counted,
+      upstreamCa: () => [FAKE_ROOT],
+    });
+    const newCa = readFileSync(join(dir, CA_FILE), 'utf8').trimEnd();
+    const bundle = readFileSync(join(dir, CA_BUNDLE_FILE), 'utf8');
+    expect(newCa).not.toBe(oldCa);
+    expect(bundle).toContain(newCa);
+    expect(bundle).not.toContain(oldCa);
+  });
 });

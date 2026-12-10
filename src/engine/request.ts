@@ -1,3 +1,5 @@
+import { claudeProvider } from '../providers/claude.ts';
+import type { RequestSchema } from '../providers/types.ts';
 import type { Detector } from './detector.ts';
 import type { TokenMap } from './token-map.ts';
 import { tokenizeText, type Tokenized } from './tokenize.ts';
@@ -28,25 +30,29 @@ interface Tally {
   documents: number;
 }
 
-// Signed by the API: changing one is rejected with a 400, and Claude wrote them from placeholders.
-const SIGNED_BLOCKS = new Set(['thinking', 'redacted_thinking']);
-
 /**
- * Tokenizes every string value and object key in a parsed request, except signed thinking blocks,
- * `signature` values and base64 `data`. Fields it doesn't recognize are scanned, so a new field can
- * never carry a value out unscanned.
+ * Tokenizes every string value and object key in a parsed request, except fields the provider's
+ * schema marks as signed or binary media. Fields it doesn't recognize are scanned, so a new field
+ * can never carry a value out unscanned.
  */
 export class RequestTokenizer {
   readonly #detectors: readonly Detector[];
   readonly #map: TokenMap;
   readonly #maxEntries: number;
+  readonly #schema: RequestSchema;
   readonly #cache = new Map<string, Tokenized>();
   #revision = '';
 
-  constructor(detectors: readonly Detector[], map: TokenMap, maxEntries = MAX_CACHE_ENTRIES) {
+  constructor(
+    detectors: readonly Detector[],
+    map: TokenMap,
+    maxEntries = MAX_CACHE_ENTRIES,
+    schema: RequestSchema = claudeProvider,
+  ) {
     this.#detectors = detectors;
     this.#map = map;
     this.#maxEntries = maxEntries;
+    this.#schema = schema;
   }
 
   tokenize(body: unknown): TokenizedRequest {
@@ -89,20 +95,17 @@ export class RequestTokenizer {
     if (Array.isArray(value)) return value.map((item) => this.#walk(item, tally));
     if (typeof value !== 'object' || value === null) return value;
     const record = value as Record<string, unknown>;
-    if (typeof record.type === 'string' && SIGNED_BLOCKS.has(record.type)) return value;
-    const base64 = record.type === 'base64' && typeof record.data === 'string';
-    if (base64) {
-      const mediaType = typeof record.media_type === 'string' ? record.media_type : '';
-      if (mediaType.startsWith('image/')) tally.images++;
-      else tally.documents++;
-    }
+    if (this.#schema.isSignedBlock(record)) return value;
+    const media = this.#schema.mediaKind(record);
+    if (media === 'image') tally.images++;
+    else if (media === 'document') tally.documents++;
     const entries: [string, unknown][] = [];
     const keys = new Set<string>();
     for (const [key, item] of Object.entries(record)) {
       const tokenizedKey = this.#text(key, tally);
       if (keys.has(tokenizedKey)) throw new KeyCollisionError(tokenizedKey);
       keys.add(tokenizedKey);
-      const untouched = key === 'signature' || (base64 && key === 'data');
+      const untouched = this.#schema.isUntouchedKey(record, key);
       entries.push([tokenizedKey, untouched ? item : this.#walk(item, tally)]);
     }
     // fromEntries defines own keys, so "__proto__" stays a key instead of setting the prototype.
