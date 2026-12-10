@@ -3,13 +3,13 @@
 > [!NOTE]
 > **v0.1.** Install from source; macOS only. Read [what it does not protect against](#what-it-does-not-protect-against) before you rely on it.
 
-Keep your confidential strings out of what Claude Code sends to Anthropic.
+Keep your confidential strings out of what Claude Code and Antigravity CLI (`agy`) send upstream.
 
-amygdala is a local proxy for [Claude Code](https://code.claude.com). Before a request leaves your
-machine, it replaces each protected value (a customer ID, an account number, a project codename, a
-chemical structure) with a stable placeholder such as `CUST_7k2q…`. As the reply streams back, it
-puts the real values back, so your terminal, your files and the commands Claude runs see the
-originals, while Anthropic only ever sees placeholders.
+amygdala is a local proxy for [Claude Code](https://code.claude.com) and Antigravity CLI (`agy`).
+Before a request leaves your machine, it replaces each protected value (a customer ID, an account
+number, a project codename, a chemical structure) with a stable placeholder such as `CUST_7k2q…`.
+As the reply streams back, it puts the real values back, so your terminal, your files and the local
+commands your agent runs see the originals, while upstream APIs only ever see placeholders.
 
 Detection is deterministic: patterns you define, and keyed hashes of your own denylist, never a
 model's guess. That means a security team can verify it by inspecting the bytes that leave the
@@ -23,7 +23,7 @@ The name comes from the brain's threat detector.
 
 ## Quickstart
 
-You need macOS, Node 24 and Claude Code.
+You need macOS, Node 24, and Claude Code or Antigravity CLI (`agy`).
 
 ```bash
 git clone https://github.com/aarushgarg1110/amygdala.git

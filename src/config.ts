@@ -50,6 +50,7 @@ export const DEFAULT_CONFIG = `# amygdala configuration. No secrets live here: t
 [restore]
 # trusted_tools = ["Read", "Bash"]   # leave out to use the built-in list
 trusted_prefixes = []                # e.g. "mcp__plugin_myops_myops__"
+# trusted_mcp_servers = []           # e.g. "myops_myops" (for agy call_mcp_tool)
 
 [claude]
 # What \`claude\` does when CLAUDE_CODE_USE_BEDROCK is on. Claude Code then sends prompts to
@@ -264,7 +265,7 @@ function detectorsFrom(root: Table): Pick<Config, 'detectors' | 'smiles' | 'secr
 }
 
 function trustFrom(root: Table): TrustOptions {
-  const table = root.table('restore', ['trusted_tools', 'trusted_prefixes']);
+  const table = root.table('restore', ['trusted_tools', 'trusted_prefixes', 'trusted_mcp_servers']);
   if (table === undefined) return {};
   const prefixes = table.has('trusted_prefixes') ? table.strings('trusted_prefixes') : [];
   prefixes.forEach((prefix, i) => {
@@ -276,9 +277,18 @@ function trustFrom(root: Table): TrustOptions {
       });
     }
   });
+  const mcpServers = table.has('trusted_mcp_servers')
+    ? table.strings('trusted_mcp_servers')
+    : undefined;
+  mcpServers?.forEach((server, i) => {
+    if (server.trim() === '') {
+      throw table.error(`trusted_mcp_servers[${String(i)}]`, 'must not be empty');
+    }
+  });
   return {
     ...(table.has('trusted_tools') ? { trustedTools: table.strings('trusted_tools') } : {}),
     trustedPrefixes: prefixes,
+    ...(mcpServers !== undefined ? { trustedMcpServers: mcpServers } : {}),
   };
 }
 
