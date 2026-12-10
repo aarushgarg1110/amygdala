@@ -6,6 +6,7 @@ import { TOKEN_CHARS } from '../../src/engine/placeholder.ts';
 import { RequestTokenizer } from '../../src/engine/request.ts';
 import { TokenMap } from '../../src/engine/token-map.ts';
 import type { Forward, Outgoing, Target } from '../../src/intercept.ts';
+import { agyProvider } from '../../src/providers/agy.ts';
 import { claudeProvider } from '../../src/providers/claude.ts';
 import {
   defaultInterceptHosts,
@@ -83,7 +84,7 @@ function fakeResponse() {
 
 describe('provider registry (#158 PR 1)', () => {
   test('registers claude provider by id, model request, and vendor host', () => {
-    expect(PROVIDERS).toEqual([claudeProvider]);
+    expect(PROVIDERS).toEqual([claudeProvider, agyProvider]);
     expect(providerById('claude')).toBe(claudeProvider);
     expect(providerById('unknown')).toBeUndefined();
     expect(providerForModelRequest('api.anthropic.com', 'POST', '/v1/messages')).toBe(

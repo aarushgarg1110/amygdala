@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
-import { CONFIG_FILE, DEFAULT_CONFIG } from '../src/config.ts';
+import { CONFIG_FILE, DEFAULT_CONFIG, DEFAULT_INTERCEPT_HOSTS } from '../src/config.ts';
 import { dataDir, init, InitError } from '../src/init.ts';
 import { depsFor } from './deps.ts';
 import { MemoryStore } from './memory-store.ts';
@@ -33,7 +33,11 @@ describe('init', () => {
       `created ${dir} (owner only)`,
       'created a key in the Keychain (macOS will ask for your password when amygdala starts)',
       `created ${join(dir, CONFIG_FILE)} (add a detector before starting)`,
-      expect.stringMatching(/^created certificates for 5 hosts, valid until \d{4}-\d\d-\d\d$/),
+      expect.stringMatching(
+        new RegExp(
+          `^created certificates for ${String(DEFAULT_INTERCEPT_HOSTS.length)} hosts, valid until \\d{4}-\\d\\d-\\d\\d$`,
+        ),
+      ),
     ]);
     expect(mode(dir)).toBe(0o700);
     expect(store.secrets.get(dir)).toMatch(/^[0-9a-f]{64}$/);
@@ -58,7 +62,11 @@ describe('init', () => {
       `kept    ${dir}`,
       'kept    the key in the Keychain',
       `kept    ${join(dir, CONFIG_FILE)}`,
-      expect.stringMatching(/^kept {4}certificates for 5 hosts, valid until /),
+      expect.stringMatching(
+        new RegExp(
+          `^kept {4}certificates for ${String(DEFAULT_INTERCEPT_HOSTS.length)} hosts, valid until `,
+        ),
+      ),
     ]);
     expect(store.secrets.get(dir)).toBe(key);
     expect(readFileSync(join(dir, CONFIG_FILE), 'utf8')).toBe('# edited\n');

@@ -1,8 +1,9 @@
+import { agyProvider } from './agy.ts';
 import { claudeProvider } from './claude.ts';
 import type { Provider } from './types.ts';
 
 /** All registered providers; adding a vendor means one module plus one entry here (#158). */
-export const PROVIDERS: readonly Provider[] = [claudeProvider];
+export const PROVIDERS: readonly Provider[] = [claudeProvider, agyProvider];
 
 export const providerById = (
   id: string,
