@@ -69,7 +69,7 @@ describe('default intercept hosts and help (#150)', () => {
 
     // Assert
     expect(help).toContain(
-      '\nKeeps confidential strings out of what Claude Code sends to Anthropic.\n',
+      '\nKeeps confidential strings out of what Claude Code and Antigravity CLI (agy) send upstream.\n',
     );
     expect(help).not.toMatch(/pre-alpha|nothing works/i);
   });

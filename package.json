@@ -3,7 +3,7 @@
   "version": "0.1.5",
   "private": true,
   "license": "Apache-2.0",
-  "description": "Keep confidential strings out of what Claude Code sends to Anthropic: a local proxy that swaps them for placeholders and restores them in the reply.",
+  "description": "Keep confidential strings out of what Claude Code and Antigravity CLI (agy) send upstream: a local proxy that swaps them for placeholders and restores them in the reply.",
   "type": "module",
   "engines": {
     "node": ">=24"

@@ -122,7 +122,7 @@ export function refusalOf(error: unknown): string | undefined {
 
 const USAGE = `Usage: amygdala <command>
 
-Keeps confidential strings out of what Claude Code sends to Anthropic.
+Keeps confidential strings out of what Claude Code and Antigravity CLI (agy) send upstream.
 
 Commands:
   init       Create the data folder, its key in the Keychain (and under Touch ID once
@@ -131,7 +131,7 @@ Commands:
   stop       Turn it off now and at login
   status     Say whether the proxy is running, and what it has seen
   serve      Run the proxy in this terminal until Ctrl-C (start runs this for you)
-  shell-init Print the claude function for zsh or bash; add this line to ~/.zshrc:
+  shell-init Print the claude and agy functions for zsh or bash; add this line to ~/.zshrc:
              ${setupLine('zsh')}
   note       Print what a protected session is told about its placeholders (claude runs it)
   denylist   The structures denylist mode protects, as keyed hashes only:
