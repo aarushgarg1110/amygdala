@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 reports/
+touchid/amygdala-touchid
 .stryker-tmp/
 *.log
 .DS_Store

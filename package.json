@@ -26,7 +26,8 @@
     "check": "npm run typecheck && npm run lint && npm run format && npm run coverage",
     "wire-test": "node wire/run.ts",
     "bench": "node wire/bench.ts",
-    "add-molecules": "npm ci --prefix molecules --ignore-scripts --no-audit --no-fund"
+    "add-molecules": "npm ci --prefix molecules --ignore-scripts --no-audit --no-fund",
+    "add-touchid": "swiftc -O -o touchid/amygdala-touchid touchid/amygdala-touchid.swift"
   },
   "repository": {
     "type": "git",
