@@ -43,6 +43,12 @@ describe('default intercept hosts and help (#150)', () => {
       'claude.ai',
       'downloads.claude.ai',
       'http-intake.logs.us5.datadoghq.com',
+      'daily-cloudcode-pa.googleapis.com',
+      'cloudcode-pa.googleapis.com',
+      'aicode.googleapis.com',
+      'play.googleapis.com',
+      'safebrowsing.googleapis.com',
+      'antigravity-cli-auto-updater-974169037036.us-central1.run.app',
     ]);
     expect(written).toEqual(DEFAULT_INTERCEPT_HOSTS);
   });

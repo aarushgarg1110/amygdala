@@ -41,7 +41,7 @@ function couldGrow(end: string, prefixes: ReadonlySet<string>): boolean {
  * the map has issued, so with nothing issued nothing waits. Prefixes start with a letter and the
  * part after "_" is lower case, so digits and complete placeholders are never held.
  */
-function holdFrom(text: string, prefixes: ReadonlySet<string>): number {
+export function holdFrom(text: string, prefixes: ReadonlySet<string>): number {
   for (let from = Math.max(0, text.length - MAX_HOLDBACK_CHARS); from < text.length; from++) {
     if (couldGrow(text.slice(from), prefixes)) return from;
   }
@@ -110,7 +110,7 @@ export class StreamRestorer {
 }
 
 /** `value` with every string in it restored, object keys included; `value` itself if none changed. */
-function restoreValue(value: unknown, map: TokenMap): unknown {
+export function restoreValue(value: unknown, map: TokenMap): unknown {
   if (typeof value === 'string') return restoreText(value, map);
   if (Array.isArray(value)) {
     const items = value.map((item: unknown) => restoreValue(item, map));

@@ -72,7 +72,10 @@ describe('ensureCertificates', () => {
     const line = ensureCertificates(dir, HOSTS, { tlsKeys, minter: counted });
 
     // Assert
-    expect(line).toMatch(/^created certificates for 5 hosts, valid until \d{4}-\d\d-\d\d$/);
+    const count = String(HOSTS.length);
+    expect(line).toMatch(
+      new RegExp(`^created certificates for ${count} hosts, valid until \\d{4}-\\d\\d-\\d\\d$`),
+    );
     expect(counted.calls).toBe(1);
     expect(statSync(join(dir, CA_FILE)).mode & 0o777).toBe(0o600);
     expect(statSync(join(dir, HOST_FILE)).mode & 0o777).toBe(0o600);
@@ -90,14 +93,21 @@ describe('ensureCertificates', () => {
     const line = ensureCertificates(dir, [...HOSTS].reverse(), { tlsKeys, minter: counted });
 
     // Assert: the same hosts in another order are the same set
-    expect(line).toMatch(/^kept {4}certificates for 5 hosts, valid until /);
+    expect(line).toMatch(
+      new RegExp(`^kept {4}certificates for ${String(HOSTS.length)} hosts, valid until `),
+    );
     expect(counted.calls).toBe(1);
     expect(snapshot(dir, tlsKeys)).toEqual(before);
   });
 
   test.each([
-    ['a host added', [...HOSTS, 'example.org'], '(+example.org)', 6],
-    ['a host removed', HOSTS.slice(0, 4), '(-http-intake.logs.us5.datadoghq.com)', 4],
+    ['a host added', [...HOSTS, 'example.org'], '(+example.org)', HOSTS.length + 1],
+    [
+      'a host removed',
+      HOSTS.slice(0, -1),
+      `(-${String(HOSTS[HOSTS.length - 1])})`,
+      HOSTS.length - 1,
+    ],
   ])('should renew when a host is added or removed: %s', (label, hosts, change, count) => {
     // Assemble
     const { dir, tlsKeys, minter: counted } = setUp();
@@ -290,7 +300,7 @@ describe('init with certificates', () => {
     const second = init(dir, deps);
 
     // Assert
-    expect(first[3]).toMatch(/^created certificates for 5 hosts/);
+    expect(first[3]).toMatch(new RegExp(`^created certificates for ${String(HOSTS.length)} hosts`));
     expect(second[3]).toContain('the hosts changed (+example.org, -mcp-proxy.anthropic.com');
   });
 

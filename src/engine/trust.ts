@@ -32,6 +32,8 @@ export interface TrustOptions {
   readonly trustedTools?: readonly string[];
   /** Name prefixes of local MCP servers whose tools are restored, e.g. `mcp__plugin_ops_ops__`. */
   readonly trustedPrefixes?: readonly string[];
+  /** Local MCP server names trusted when called via generic dispatchers like `call_mcp_tool`. */
+  readonly trustedMcpServers?: readonly string[];
 }
 
 // "mcp__<server>__": the closing "__" keeps "mcp__ops__" from also trusting "mcp__opsx__".

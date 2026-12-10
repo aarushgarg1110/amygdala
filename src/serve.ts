@@ -18,6 +18,7 @@ import { loadKey } from './key.ts';
 import type { SecretStore, Unlock } from './keychain.ts';
 import { removeList, writeList } from './molecules/denylist.ts';
 import { prepareSmiles, type PreparedSmiles } from './molecules/prepare.ts';
+import { sessionNote } from './note.ts';
 import { createSecretDetector } from './secrets/detector.ts';
 import { readSecrets, SecretsError } from './secrets/read.ts';
 import { KeychainSecrets, SecretReadError, type SecretSource } from './secrets/source.ts';
@@ -399,6 +400,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
       key,
       detectors,
       trust: config.trust,
+      sessionNote: sessionNote(config),
       forward: deps.forward ?? forwarder(),
       report: (decision) => {
         const at = now();

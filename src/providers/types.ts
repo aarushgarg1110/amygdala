@@ -32,4 +32,6 @@ export interface Provider extends RequestSchema, ReplyRestorer {
   readonly isVendorHost: (host: string) => boolean;
   /** Whether `(host, method, path)` is a model request whose body is tokenized and reply restored. */
   readonly isModelRequest: (host: string, method: string, path: string) => boolean;
+  /** Optionally appends amygdala's session note into a parsed model request body (#158). */
+  readonly injectNote?: (body: unknown, note: string) => unknown;
 }

@@ -46,6 +46,8 @@ export interface ScrubOptions {
   readonly maxBodyBytes?: number;
   /** Registered providers used to match model requests and restore replies (#158). */
   readonly providers?: readonly Provider[];
+  /** Session note appended to outbound model requests for providers with `injectNote` (#158). */
+  readonly sessionNote?: string;
 }
 
 type Body =
@@ -143,9 +145,21 @@ interface Scanning {
   readonly hits: Hits;
   readonly scan: (text: string, hits: Hits) => string;
   readonly tokenizer: RequestTokenizer;
+  readonly injectNote?: (body: unknown, note: string) => unknown;
+  readonly sessionNote?: string;
 }
 
-function judge({ request, bytes, model, url, hits, scan, tokenizer }: Scanning): Verdict {
+function judge({
+  request,
+  bytes,
+  model,
+  url,
+  hits,
+  scan,
+  tokenizer,
+  injectNote,
+  sessionNote,
+}: Scanning): Verdict {
   // The URL and headers can't be rewritten safely, so a value there blocks the request.
   const outside: Hits = {};
   scan(`${url}\n${decoded(url)}\n${request.rawHeaders.join('\n')}`, outside);
@@ -183,16 +197,19 @@ function judge({ request, bytes, model, url, hits, scan, tokenizer }: Scanning):
     return blocked(`a protected value outside a model request (${counts(result.hits)})`, thread);
   }
   const { images, documents } = result;
-  return found
-    ? {
-        action: 'tokenized',
-        reason: undefined,
-        send: Buffer.from(JSON.stringify(result.body)),
-        images,
-        documents,
-        thread,
-      }
-    : { action: 'forwarded', reason: undefined, send: bytes, images, documents, thread };
+  const outBody =
+    model && sessionNote !== undefined && injectNote !== undefined
+      ? injectNote(result.body, sessionNote)
+      : result.body;
+  const send = found || outBody !== result.body ? Buffer.from(JSON.stringify(outBody)) : bytes;
+  return {
+    action: found ? 'tokenized' : 'forwarded',
+    reason: undefined,
+    send,
+    images,
+    documents,
+    thread,
+  };
 }
 
 /**
@@ -241,7 +258,17 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
       try {
         path = scan(decoded(rawPath), {});
         verdict = body.ok
-          ? judge({ request, bytes: body.bytes, model, url, hits, scan, tokenizer })
+          ? judge({
+              request,
+              bytes: body.bytes,
+              model,
+              url,
+              hits,
+              scan,
+              tokenizer,
+              ...(provider?.injectNote !== undefined ? { injectNote: provider.injectNote } : {}),
+              ...(options.sessionNote !== undefined ? { sessionNote: options.sessionNote } : {}),
+            })
           : blocked(body.reason, false);
       } catch (error) {
         const collided =
