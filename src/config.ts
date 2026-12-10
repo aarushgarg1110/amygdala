@@ -73,11 +73,24 @@ intercept_hosts = [
 ]
 `;
 
+/** A `kind = "secret"` entry: Keychain items whose name starts with `servicePrefix` (decision 46). */
+export interface SecretConfig {
+  readonly kind: 'secret';
+  readonly name: string;
+  readonly prefix: string;
+  readonly servicePrefix: string;
+}
+
+/** Where the secret detector looks unless its entry says otherwise. */
+export const DEFAULT_SERVICE_PREFIX = 'amygdala-secret/';
+
 export interface Config {
   /** The pattern detectors, built. */
   readonly detectors: readonly Detector[];
   /** The smiles detector's entry: serve builds it once RDKit, the denylist and the key are loaded. */
   readonly smiles: SmilesConfig | undefined;
+  /** The secret detector's entry: serve reads its Keychain items before the key. */
+  readonly secret: SecretConfig | undefined;
   readonly trust: TrustOptions;
   readonly interceptHosts: readonly string[];
   readonly port: number;
@@ -173,10 +186,15 @@ class Table {
 const DETECTOR_KEYS = {
   pattern: ['kind', 'name', 'prefix', 'pattern', 'ignore_case'],
   smiles: ['kind', 'name', 'prefix', 'mode'],
+  secret: ['kind', 'name', 'prefix', 'service_prefix'],
 };
 const ANY_DETECTOR_KEY = [...new Set(Object.values(DETECTOR_KEYS).flat())];
 
-function entryFrom(root: Table, entry: unknown, i: number): PatternConfig | SmilesConfig {
+function entryFrom(
+  root: Table,
+  entry: unknown,
+  i: number,
+): PatternConfig | SmilesConfig | SecretConfig {
   const path = `detectors[${String(i)}]`;
   const any = new Table(root.file, path, entry, ANY_DETECTOR_KEY);
   const kind = any.string('kind');
@@ -199,10 +217,21 @@ function entryFrom(root: Table, entry: unknown, i: number): PatternConfig | Smil
       mode: table.has('mode') ? table.oneOf('mode', SMILES_MODES) : DEFAULT_SMILES_MODE,
     };
   }
+  if (kind === 'secret') {
+    const table = new Table(root.file, path, entry, DETECTOR_KEYS.secret);
+    return {
+      kind,
+      name: table.string('name'),
+      prefix: table.string('prefix'),
+      servicePrefix: table.has('service_prefix')
+        ? table.string('service_prefix')
+        : DEFAULT_SERVICE_PREFIX,
+    };
+  }
   throw any.error('kind', `unknown detector kind "${kind}"`);
 }
 
-function detectorsFrom(root: Table): Pick<Config, 'detectors' | 'smiles'> {
+function detectorsFrom(root: Table): Pick<Config, 'detectors' | 'smiles' | 'secret'> {
   const entries = root.tables('detectors');
   if (entries.length === 0) {
     throw new ConfigError(root.file, 'no detectors configured: add a [[detectors]] entry');
@@ -214,8 +243,8 @@ function detectorsFrom(root: Table): Pick<Config, 'detectors' | 'smiles'> {
     try {
       checkIdentities(configs.slice(0, i + 1));
       if (config.kind === 'pattern') buildDetectors([config]);
-      else if (configs.slice(0, i).some((earlier) => earlier.kind === 'smiles')) {
-        throw new Error('only one smiles detector is allowed');
+      else if (configs.slice(0, i).some((earlier) => earlier.kind === config.kind)) {
+        throw new Error(`only one ${config.kind} detector is allowed`);
       }
     } catch (error) {
       throw new ConfigError(root.file, `detectors[${String(i)}]: ${(error as Error).message}`, {
@@ -227,6 +256,7 @@ function detectorsFrom(root: Table): Pick<Config, 'detectors' | 'smiles'> {
   return {
     detectors: [...buildDetectors(patterns)],
     smiles: configs.find((config) => config.kind === 'smiles'),
+    secret: configs.find((config) => config.kind === 'secret'),
   };
 }
 

@@ -19,7 +19,9 @@ export type ControlRequest =
       readonly blocks: readonly string[];
       readonly rows: number;
     }
-  | { readonly op: 'denylist-remove'; readonly name: string };
+  | { readonly op: 'denylist-remove'; readonly name: string }
+  // Reads the secret detector's Keychain items again (#134); a proxy from before refuses it.
+  | { readonly op: 'secrets-reload' };
 
 /** The running serve gave an answer that isn't one. */
 export class ControlError extends Error {
@@ -49,6 +51,7 @@ export function parseRequest(line: string): ControlRequest | Refusal {
   } catch {
     return refusal('not a control request');
   }
+  if (isRecord(value) && value.op === 'secrets-reload') return { op: 'secrets-reload' };
   if (!isRecord(value) || typeof value.name !== 'string') return refusal('not a control request');
   if (value.op === 'denylist-remove') return { op: value.op, name: value.name };
   if (

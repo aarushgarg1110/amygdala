@@ -126,6 +126,38 @@ password dialog, so a scheduled job can add what your registry registered since 
 your-registry-export --since yesterday | amygdala denylist add - --name registry --format smi
 ```
 
+## Protect passwords and other secrets
+
+Keep each secret as a Keychain item whose name starts with `amygdala-secret/`, and add a secret
+detector to the config:
+
+```bash
+security add-generic-password -s amygdala-secret/warehouse-db -a "$USER" -w   # asks for the value
+```
+
+```toml
+[[detectors]]
+kind = "secret"
+name = "passwords"
+prefix = "SECRET"
+# service_prefix = "amygdala-secret/"   # the default
+```
+
+amygdala reads those items when it starts, keeps their values in memory only, and replaces each one
+wherever it appears: as written, URL-encoded, JSON-escaped, as hex, and in base64 or base64url, on
+its own or inside a longer string such as a basic-auth header. Inside a longer base64 string the one
+or two characters at each edge also carry a neighbour's bits, so they stay. Every form of one secret
+shares the start of its placeholder, and commands get the real value back. A value shorter than 8
+characters, an item whose Keychain dialog you deny, or no item at all under the prefix stops the
+start, naming the item, never its value. After adding, changing or removing an item, run
+`amygdala secrets reload`: the running proxy reads them again and uses them on the next request, with
+no restart and no password dialog.
+
+An item made as above can be read by any program running as you, Claude's commands included:
+amygdala keeps secrets from leaving for Anthropic, not from programs on your Mac. To be asked
+before every read, set the item's access to "Confirm before allowing access" in Keychain Access;
+amygdala's start then shows that dialog too.
+
 ## Commands
 
 | Command                                   | What it does                                                         |
@@ -167,6 +199,7 @@ your-registry-export --since yesterday | amygdala denylist add - --name registry
 - Values in words: a compound's name, a structure described in prose.
 - Structures under 8 heavy atoms, and structures written percent-encoded, in base64 or split across
   lines.
+- A secret that isn't a Keychain item under your prefix, or only part of one.
 - Structures written any other way than SMILES: molfiles, SDF records, InChI strings.
 - In `denylist` mode, a scaffold, a fragment or an unlisted analog of a listed structure: only
   whole listed structures match.
@@ -193,6 +226,7 @@ AMYGDALA_DIR=~/.amygdala-dev amygdala init   # a separate sandbox; give it the c
 npm run wire-test                            # IDs on every route, in both of Claude Code's modes
 npm run wire-test -- --resume                # placeholders come back after a restart and --resume
 npm run wire-test -- --structures            # listed structures, another spelling, a salt, a CXSMILES block
+npm run wire-test -- --secrets               # a Keychain secret, plain, by file, by Bash, in a basic-auth header
 npm run bench                                # what the proxy costs per request
 ```
 

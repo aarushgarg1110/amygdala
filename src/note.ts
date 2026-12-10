@@ -15,13 +15,16 @@ const RULES = [
  * What a protected session is told at its start about its placeholders (#112): each detector by
  * its prefix and the kind of value, never its name or pattern, then how to work with them.
  */
-export function sessionNote(config: Pick<Config, 'detectors' | 'smiles'>): string {
+export function sessionNote(config: Pick<Config, 'detectors' | 'smiles' | 'secret'>): string {
   const shape = `followed by ${String(TOKEN_CHARS)} letters and digits`;
   const kinds = [
     ...config.detectors.map((detector) => `- ${detector.prefix}_ ${shape}: an identifier`),
     ...(config.smiles === undefined
       ? []
       : [`- ${config.smiles.prefix}_ ${shape}: a chemical structure (SMILES)`]),
+    ...(config.secret === undefined
+      ? []
+      : [`- ${config.secret.prefix}_ ${shape}: a password or other secret`]),
   ];
   return [
     'amygdala protects this session. Some values were replaced before they reached you:',
