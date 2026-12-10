@@ -180,8 +180,22 @@ be used on this Mac (a new Mac, a reset Secure Enclave, a damaged file, the help
 password instead. `amygdala key password` goes back to the password dialog.
 
 Like the password dialog, the prompt shows on this Mac's screen only, so a start from your phone or
-over SSH waits for you or stops. Any program running as you can show a lookalike prompt: amygdala
-asks only when the proxy starts, so cancel a prompt that comes at any other time.
+over SSH waits for you or stops.
+
+### When to expect a prompt
+
+amygdala asks for its key only when the proxy starts, or when a denylist is imported while no
+proxy is running:
+
+- when you log in, since the proxy starts with your session;
+- when you run `amygdala start`, or `amygdala serve` in a terminal;
+- after the proxy crashes and macOS restarts it;
+- when you run `amygdala denylist add` with the proxy stopped.
+
+At any other time, cancel the prompt. Its name (`amygdala-touchid`) and its words ("unlock
+amygdala's key") don't prove where it came from: any program running as you can show the same.
+Even a lookalike gets nothing without your approval, and a canceled prompt never turns into a
+password prompt.
 
 ## Commands
 
