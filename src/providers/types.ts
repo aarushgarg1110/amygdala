@@ -1,0 +1,35 @@
+import type { TokenMap } from '../engine/token-map.ts';
+import type { TrustOptions } from '../engine/trust.ts';
+import type { ChunkRestorer } from '../reply.ts';
+
+/** Embedded binary media kind counted in audit logs without tokenizing its payload. */
+export type MediaKind = 'image' | 'document';
+
+/** What RequestTokenizer needs from a provider: which fields stay untouched and how media is counted. */
+export interface RequestSchema {
+  /** Blocks skipped as a whole (e.g. Claude's signed thinking blocks). */
+  readonly isSignedBlock: (record: Readonly<Record<string, unknown>>) => boolean;
+  /** Keys whose values stay untouched (e.g. signature, thoughtSignature, base64 data). */
+  readonly isUntouchedKey: (record: Readonly<Record<string, unknown>>, key: string) => boolean;
+  /** Returns 'image' or 'document' when `record` holds embedded binary media, else undefined. */
+  readonly mediaKind: (record: Readonly<Record<string, unknown>>) => MediaKind | undefined;
+}
+
+/** How a provider restores placeholders in both streamed (SSE) and whole (JSON) model replies. */
+export interface ReplyRestorer {
+  readonly createStreamRestorer: (map: TokenMap, trust?: TrustOptions) => ChunkRestorer;
+  readonly restoreWholeReply: (body: string, map: TokenMap, trust?: TrustOptions) => string;
+}
+
+/** One CLI/API vendor that amygdala can intercept, tokenize, and restore (#158). */
+export interface Provider extends RequestSchema, ReplyRestorer {
+  readonly id: string;
+  readonly displayName: string;
+  /** Vendor name shown in unscanned-tunnel warnings (e.g. "Anthropic", "Google"). */
+  readonly vendorName: string;
+  readonly defaultInterceptHosts: readonly string[];
+  /** Whether `host` belongs to this vendor (for unscanned-tunnel warnings). */
+  readonly isVendorHost: (host: string) => boolean;
+  /** Whether `(host, method, path)` is a model request whose body is tokenized and reply restored. */
+  readonly isModelRequest: (host: string, method: string, path: string) => boolean;
+}

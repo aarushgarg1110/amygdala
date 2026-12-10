@@ -1,15 +1,20 @@
-/** Domains the AI vendor owns: a host is the vendor's when it is one of these or under one (#152). */
-export const VENDOR_DOMAINS: readonly string[] = ['anthropic.com', 'claude.ai', 'claude.com'];
+import { CLAUDE_VENDOR_DOMAINS } from './providers/claude.ts';
+import { PROVIDERS, providerForVendorHost } from './providers/registry.ts';
+import type { Provider } from './providers/types.ts';
 
-/** Whether `host` belongs to the vendor; a lookalike such as anthropic.com.evil.org does not. */
-export function vendorHost(host: string): boolean {
-  const name = host.toLowerCase();
-  return VENDOR_DOMAINS.some((domain) => name === domain || name.endsWith(`.${domain}`));
+/** Domains Anthropic owns; kept for callers importing the default domain list (#152). */
+export const VENDOR_DOMAINS: readonly string[] = CLAUDE_VENDOR_DOMAINS;
+
+/** Whether `host` belongs to any registered vendor; a lookalike such as anthropic.com.evil.org does not. */
+export function vendorHost(host: string, providers: readonly Provider[] = PROVIDERS): boolean {
+  return providerForVendorHost(host, providers) !== undefined;
 }
 
 /** The log line for the first tunnel to a vendor host. */
-export const unscannedLine = (host: string) =>
-  `${host} is an Anthropic host not in intercept_hosts, so its traffic isn't scanned: add it and run amygdala init`;
+export const unscannedLine = (host: string, vendorName = 'Anthropic') => {
+  const article = /^[aeiou]/i.test(vendorName) ? 'an' : 'a';
+  return `${host} is ${article} ${vendorName} host not in intercept_hosts, so its traffic isn't scanned: add it and run amygdala init`;
+};
 
 export interface TunnelRecorder {
   /** The proxy's tunnel hook: one audit line per tunnel; if writing it throws, the tunnel is refused. */
@@ -18,27 +23,28 @@ export interface TunnelRecorder {
   readonly unscanned: () => Readonly<Record<string, number>>;
 }
 
-/** Records every tunnel, and flags, warns about once and counts the ones that reach the vendor. */
+/** Records every tunnel, and flags, warns about once and counts the ones that reach a registered vendor. */
 export function tunnelRecorder(
   record: (entry: Readonly<Record<string, unknown>>) => void,
   log: (line: string) => void,
   now: () => Date,
+  providers: readonly Provider[] = PROVIDERS,
 ): TunnelRecorder {
   const counts: Record<string, number> = {};
   return {
     onTunnel: (host, port) => {
       const time = now().toISOString();
-      const vendor = vendorHost(host);
+      const matched = providerForVendorHost(host, providers);
       record({
         time,
         action: 'tunneled',
         host,
         port,
-        ...(vendor ? { unscannedVendor: true } : {}),
+        ...(matched !== undefined ? { unscannedVendor: true } : {}),
       });
-      if (!vendor) return;
+      if (matched === undefined) return;
       const name = host.toLowerCase();
-      if (counts[name] === undefined) log(`${time} ${unscannedLine(name)}`);
+      if (counts[name] === undefined) log(`${time} ${unscannedLine(name, matched.vendorName)}`);
       counts[name] = (counts[name] ?? 0) + 1;
     },
     unscanned: () => ({ ...counts }),

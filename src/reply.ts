@@ -5,13 +5,23 @@ import { StreamParser, type StreamEvent } from './engine/stream.ts';
 import type { TokenMap } from './engine/token-map.ts';
 import type { TrustOptions } from './engine/trust.ts';
 import { passThrough, withoutHopByHop, type Relay } from './intercept.ts';
+import type { ReplyRestorer } from './providers/types.ts';
+
+const DEFAULT_RESTORER: ReplyRestorer = {
+  createStreamRestorer: restoringChunks,
+  restoreWholeReply: restoreMessage,
+};
 
 /**
  * Puts real values back into a model reply. A stream is restored event by event as it arrives;
  * a whole JSON reply is restored at once; any other reply passes through. A reply that is still
  * compressed can't be read, so it becomes a 502 rather than placeholders reaching tools.
  */
-export function restoringRelay(map: TokenMap, trust?: TrustOptions): Relay {
+export function restoringRelay(
+  map: TokenMap,
+  trust?: TrustOptions,
+  restorer: ReplyRestorer = DEFAULT_RESTORER,
+): Relay {
   return (reply, response) => {
     if (reply.headers['content-encoding'] !== undefined) {
       // Drained, not destroyed, so the upstream connection stays reusable.
@@ -20,8 +30,8 @@ export function restoringRelay(map: TokenMap, trust?: TrustOptions): Relay {
       return;
     }
     const type = String(reply.headers['content-type']);
-    if (type.startsWith('text/event-stream')) streamed(map, trust)(reply, response);
-    else if (type.startsWith('application/json')) whole(map, trust)(reply, response);
+    if (type.startsWith('text/event-stream')) streamed(map, trust, restorer)(reply, response);
+    else if (type.startsWith('application/json')) whole(map, trust, restorer)(reply, response);
     else passThrough(reply, response);
   };
 }
@@ -46,13 +56,13 @@ export function restoringChunks(map: TokenMap, trust?: TrustOptions): ChunkResto
 }
 
 const streamed =
-  (map: TokenMap, trust: TrustOptions | undefined): Relay =>
+  (map: TokenMap, trust: TrustOptions | undefined, restorer: ReplyRestorer): Relay =>
   (reply, response) => {
     const headers = withoutHopByHop(reply.headers);
     // Restored text changes the length, so the stream goes out chunked.
     delete headers['content-length'];
     response.writeHead(reply.statusCode, headers);
-    const chunks = restoringChunks(map, trust);
+    const chunks = restorer.createStreamRestorer(map, trust);
     const restore = new Transform({
       transform(chunk: Buffer, encoding, done) {
         done(null, chunks.push(chunk));
@@ -65,12 +75,12 @@ const streamed =
   };
 
 const whole =
-  (map: TokenMap, trust: TrustOptions | undefined): Relay =>
+  (map: TokenMap, trust: TrustOptions | undefined, restorer: ReplyRestorer): Relay =>
   (reply, response) => {
     const chunks: Buffer[] = [];
     reply.on('data', (chunk: Buffer) => chunks.push(chunk));
     reply.on('end', () => {
-      const body = restoreMessage(Buffer.concat(chunks).toString('utf8'), map, trust);
+      const body = restorer.restoreWholeReply(Buffer.concat(chunks).toString('utf8'), map, trust);
       response.writeHead(reply.statusCode, {
         ...withoutHopByHop(reply.headers),
         'content-length': Buffer.byteLength(body),

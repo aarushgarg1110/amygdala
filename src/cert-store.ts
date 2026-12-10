@@ -1,12 +1,15 @@
 import { createPrivateKey, X509Certificate } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createSecureContext } from 'node:tls';
 import type { CertMinter } from './certs.ts';
+import { defaultUpstreamCa } from './intercept.ts';
 import type { SecretStore } from './keychain.ts';
 
 /** The CA protected sessions trust (NODE_EXTRA_CA_CERTS), and the certificate the proxy shows. */
 export const CA_FILE = 'ca.pem';
+/** Combined bundle (bundled + system roots + amygdala CA) for Go/SSL_CERT_FILE clients (#158). */
+export const CA_BUNDLE_FILE = 'ca-bundle.pem';
 export const HOST_FILE = 'host.pem';
 /** Renew this close to expiry, so a running setup never meets an expired certificate. */
 export const RENEW_DAYS = 30;
@@ -34,6 +37,18 @@ export interface CertDeps {
   readonly tlsKeys: SecretStore;
   readonly minter: CertMinter;
   readonly now?: () => Date;
+  /** Upstream roots combined with ca.pem in ca-bundle.pem; defaults to Node bundled + system roots. */
+  readonly upstreamCa?: () => readonly string[];
+}
+
+/** Writes ca-bundle.pem (upstream roots + amygdala CA) so SSL_CERT_FILE clients still trust corporate/system roots. */
+export function writeCaBundle(
+  dir: string,
+  caPem: string,
+  roots: readonly string[] = defaultUpstreamCa(),
+): void {
+  const bundle = [...roots, caPem].map((pem) => pem.trimEnd()).join('\n') + '\n';
+  writeFileSync(join(dir, CA_BUNDLE_FILE), bundle, { mode: 0o600 });
 }
 
 const readText = (file: string) => {
@@ -117,7 +132,9 @@ export function ensureCertificates(dir: string, hosts: readonly string[], deps: 
     }
   }
   const count = `${String(hosts.length)} hosts`;
+  const roots = deps.upstreamCa?.();
   if (reason === undefined && current.ok) {
+    if (!existsSync(join(dir, CA_BUNDLE_FILE))) writeCaBundle(dir, current.set.caPem, roots);
     return `kept    certificates for ${count}, valid until ${day(current.set.notAfter)}`;
   }
   const fresh = deps.minter.mint(hosts);
@@ -125,6 +142,7 @@ export function ensureCertificates(dir: string, hosts: readonly string[], deps: 
   deps.tlsKeys.add(dir, Buffer.from(fresh.keyDer).toString('base64'));
   writeFileSync(join(dir, CA_FILE), fresh.caPem, { mode: 0o600 });
   writeFileSync(join(dir, HOST_FILE), fresh.certPem, { mode: 0o600 });
+  writeCaBundle(dir, fresh.caPem, roots);
   const until = `valid until ${day(fresh.notAfter)}`;
   if (!current.ok && current.nothing) return `created certificates for ${count}, ${until}`;
   return `renewed certificates for ${count}, ${until}: ${String(reason)}; restart protected sessions`;
