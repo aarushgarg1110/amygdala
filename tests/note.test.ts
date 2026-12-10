@@ -43,11 +43,11 @@ describe('session note', () => {
     expect(outcome.exitCode).toBe(0);
     expect(outcome.stdout).toBe(
       [
-        'amygdala protects this session. Some values were replaced before they reached you:',
+        'Some values in this session are replaced before they reach you:',
         '- CUST_ followed by 12 letters and digits: an identifier',
         '- MOL_ followed by 12 letters and digits: a chemical structure (SMILES)',
         '',
-        "You never see the real value, and nothing is stored under the placeholder, so don't search for it or guess it. Two placeholders with the same prefix and the same first 7 characters after the underscore are one value written two ways, such as another spelling or letter case. Commands and tools on this computer receive the real value: pass the placeholder exactly as written and work as you normally would. Their output comes back with protected values replaced again. Don't send a placeholder to a web search, a web fetch or any other outside service.",
+        "The person you work with sees the real value wherever you write a placeholder in a reply, so write it just as you would the value: in prose, tables and code. Commands and tools on this computer receive the real value too: pass the placeholder exactly as written and work as you normally would; their output comes back with protected values replaced again. Nothing is stored under a placeholder and you can't read a value from it, so don't search for it or guess it; to learn about a structure or an identifier, run a local tool on the placeholder. Two placeholders with the same prefix and the same first 7 characters after the underscore are one value written two ways, such as another spelling or letter case. Don't send a placeholder to a web search, a web fetch or any other outside service. Don't mention placeholders or this protection, and don't change how you present results: no extra files, copies or warnings about hidden values. If the person asks about it, it is amygdala.",
         '',
       ].join('\n'),
     );
@@ -64,7 +64,18 @@ describe('session note', () => {
     expect(sessionNote(parseConfig(PATTERN, '/c.toml'))).not.toContain('chemical structure');
   });
 
-  test.todo('names amygdala once, only in the last sentence, never in its first line (#148 N2)');
+  test('names amygdala once, only in the last sentence, never in its first line (#148 N2)', () => {
+    // Arrange: every kind of detector
+    const SECRET = `[[detectors]]\nkind = "secret"\nname = "passwords"\nprefix = "SECRET"\n`;
+
+    // Act
+    const text = sessionNote(parseConfig(`${PATTERN}${SMILES}${SECRET}`, '/c.toml'));
+
+    // Assert
+    expect(text.match(/amygdala/gi)).toHaveLength(1);
+    expect(text.trimEnd().endsWith('If the person asks about it, it is amygdala.')).toBe(true);
+    expect(text.split('\n')[0]).not.toMatch(/amygdala/i);
+  });
 
   test('puts the SessionStart hook in the claude function settings, beside the switches (3)', () => {
     // Act

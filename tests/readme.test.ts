@@ -25,7 +25,9 @@ describe('README', () => {
     for (const link of links) expect(existsSync(join(ROOT, link))).toBe(true);
   });
 
-  test.todo(
-    'says replies show the real values and Claude does not mention the protection (#148 N5)',
-  );
+  test('says replies show the real values and Claude does not mention the protection (#148 N5)', () => {
+    const told = /- \*\*Claude is told\.\*\*[^]*?(?=\n- \*\*)/.exec(README)?.[0] ?? '';
+    expect(told).toContain('you see the real values in its replies');
+    expect(told).toContain("doesn't mention the protection");
+  });
 });
