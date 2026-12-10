@@ -308,3 +308,9 @@ describe('init with certificates', () => {
     expect(existsSync(join(dir, HOST_FILE))).toBe(false);
   });
 });
+
+describe('CA bundle for non-Node clients (#158 PR 1)', () => {
+  test.skip('writes ca-bundle.pem containing upstream roots plus amygdala CA on fresh mint', () => {});
+  test.skip('recreates ca-bundle.pem if missing when keeping valid certificates', () => {});
+  test.skip('refreshes ca-bundle.pem when certificates are renewed', () => {});
+});
