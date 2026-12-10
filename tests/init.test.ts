@@ -33,7 +33,7 @@ describe('init', () => {
       `created ${dir} (owner only)`,
       'created a key in the Keychain (macOS will ask for your password when amygdala starts)',
       `created ${join(dir, CONFIG_FILE)} (add a detector before starting)`,
-      expect.stringMatching(/^created certificates for 4 hosts, valid until \d{4}-\d\d-\d\d$/),
+      expect.stringMatching(/^created certificates for 5 hosts, valid until \d{4}-\d\d-\d\d$/),
     ]);
     expect(mode(dir)).toBe(0o700);
     expect(store.secrets.get(dir)).toMatch(/^[0-9a-f]{64}$/);
@@ -58,7 +58,7 @@ describe('init', () => {
       `kept    ${dir}`,
       'kept    the key in the Keychain',
       `kept    ${join(dir, CONFIG_FILE)}`,
-      expect.stringMatching(/^kept {4}certificates for 4 hosts, valid until /),
+      expect.stringMatching(/^kept {4}certificates for 5 hosts, valid until /),
     ]);
     expect(store.secrets.get(dir)).toBe(key);
     expect(readFileSync(join(dir, CONFIG_FILE), 'utf8')).toBe('# edited\n');
