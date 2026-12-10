@@ -86,8 +86,9 @@ never unprotected by accident; `command claude` runs an unprotected one on purpo
 - **Real values come back.** Placeholders in Claude's reply are restored before you see them, and in
   the arguments of local tools (Read, Write, Edit, Bash, Grep, Glob and the MCP servers you trust), so
   commands run on the real values. Tools that reach outside services keep the placeholder.
-- **Claude is told.** Each protected session starts with a note saying what its placeholders are, and
-  that local commands receive the real values (`amygdala note` prints it).
+- **Claude is told.** Each protected session starts with a note saying what its placeholders are,
+  that you see the real values in its replies and local commands receive them too, and to work as
+  usual: it doesn't mention the protection unless you ask (`amygdala note` prints it).
 - **It fails closed.** A request it can't read or scan is blocked, never forwarded as it was.
 - **It keeps an audit log.** `~/.amygdala/audit.jsonl` has one line per request: what was done and how
   many values were replaced, never a value.
