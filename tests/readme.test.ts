@@ -24,4 +24,8 @@ describe('README', () => {
     expect(links.length).toBeGreaterThan(0);
     for (const link of links) expect(existsSync(join(ROOT, link))).toBe(true);
   });
+
+  test.todo(
+    'says replies show the real values and Claude does not mention the protection (#148 N5)',
+  );
 });

@@ -64,6 +64,8 @@ describe('session note', () => {
     expect(sessionNote(parseConfig(PATTERN, '/c.toml'))).not.toContain('chemical structure');
   });
 
+  test.todo('names amygdala once, only in the last sentence, never in its first line (#148 N2)');
+
   test('puts the SessionStart hook in the claude function settings, beside the switches (3)', () => {
     // Act
     const settings = claudeSettings({
