@@ -66,6 +66,7 @@ intercept_hosts = [
   "api.anthropic.com",
   "mcp-proxy.anthropic.com",
   "claude.ai",
+  "code.claude.com",
   "downloads.claude.ai",
   "http-intake.logs.us5.datadoghq.com",
   "daily-cloudcode-pa.googleapis.com",

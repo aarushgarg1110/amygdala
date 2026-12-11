@@ -461,3 +461,72 @@ describe('smiles detector with exact spellings', () => {
     expect(found[1]).toBe(found[2]);
   });
 });
+
+describe('smiles detector with Markdown emphasis stars', () => {
+  const aspirinKey = createMolecules(RDKIT).read(ASPIRIN, { keyFrom: 8 })?.fragments[0]?.key ?? '';
+  const denylistOpts = { mode: 'denylist' as const, listed: (key: string) => key === aspirinKey };
+
+  test('should protect listed SMILES wrapped in **, *, ***, or single-sided ** and * in denylist mode with the same placeholder as plain', () => {
+    const map = new TokenMap(KEY);
+    const { smiles } = detector(denylistOpts);
+    const plainToken = /MOL_[a-z2-7]{12}/.exec(
+      tokenizeText(`sent ${ASPIRIN}.`, [smiles], map).text,
+    )?.[0];
+    expect(plainToken).toBeDefined();
+    const token = String(plainToken);
+
+    const cases: readonly (readonly [string, string])[] = [
+      [`sent **${ASPIRIN}**.`, `sent **${token}**.`],
+      [`sent *${ASPIRIN}*.`, `sent *${token}*.`],
+      [`sent ***${ASPIRIN}***.`, `sent ***${token}***.`],
+      [`**Aspirin is ${ASPIRIN}**`, `**Aspirin is ${token}**`],
+      [`**${ASPIRIN} is aspirin**`, `**${token} is aspirin**`],
+      [`*italic text ${ASPIRIN}*`, `*italic text ${token}*`],
+      [`**smiles=${ASPIRIN}**`, `**smiles=${token}**`],
+      [`**(${ASPIRIN})**`, `**(${token})**`],
+    ];
+    for (const [input, expected] of cases) {
+      expect(tokenizeText(input, [smiles], map).text).toBe(expected);
+      expect(restoreText(expected, map)).toBe(input);
+    }
+  });
+
+  test('should preserve Markdown stars and use the same placeholder as plain in all mode', () => {
+    const map = new TokenMap(KEY);
+    const { smiles } = detector({ mode: 'all' });
+    const plainToken = /MOL_[a-z2-7]{12}/.exec(
+      tokenizeText(`sent ${ASPIRIN}.`, [smiles], map).text,
+    )?.[0];
+    expect(plainToken).toBeDefined();
+    const token = String(plainToken);
+
+    expect(tokenizeText(`sent **${ASPIRIN}**.`, [smiles], map).text).toBe(`sent **${token}**.`);
+    expect(tokenizeText(`sent *${ASPIRIN}*.`, [smiles], map).text).toBe(`sent *${token}*.`);
+    expect(tokenizeText(`sent ***${ASPIRIN}***.`, [smiles], map).text).toBe(`sent ***${token}***.`);
+    expect(tokenizeText(`**Aspirin is ${ASPIRIN}**`, [smiles], map).text).toBe(
+      `**Aspirin is ${token}**`,
+    );
+    expect(tokenizeText(`**${ASPIRIN} is aspirin**`, [smiles], map).text).toBe(
+      `**${token} is aspirin**`,
+    );
+  });
+
+  test('should leave unlisted starred SMILES untouched in denylist mode and preserve single-end and internal wildcard R-groups in all mode', () => {
+    expect(found(`**${IBUPROFEN}**`, denylistOpts)).toEqual([]);
+    expect(found(`*${IBUPROFEN}*`, denylistOpts)).toEqual([]);
+    expect(found(`*Cc1ccccc1C(=O)NC`, denylistOpts)).toEqual([]);
+    expect(found('Cc1ccc(*)cc1C(=O)NC', denylistOpts)).toEqual([]);
+
+    // In all mode, genuine single-end and internal wildcard R-groups stay intact as whole molecules.
+    expect(found('*Cc1ccccc1C(=O)NC', { mode: 'all' })).toEqual(['*Cc1ccccc1C(=O)NC']);
+    expect(found('Cc1ccc(*)cc1C(=O)NC', { mode: 'all' })).toEqual(['Cc1ccc(*)cc1C(=O)NC']);
+  });
+
+  test('should produce zero false positives on ordinary Markdown bold and italic prose', () => {
+    const prose = '**important** *note* ***bold-italic*** **foo/bar** **C=O** **CCCCCCCC**';
+    expect(found(prose, denylistOpts)).toEqual([]);
+    expect(found('**important** *note* ***bold-italic*** **foo/bar**', { mode: 'all' })).toEqual(
+      [],
+    );
+  });
+});

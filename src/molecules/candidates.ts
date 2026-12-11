@@ -23,6 +23,10 @@ const KEY = /^[A-Za-z]+[=:./\\-]/;
 const TAIL = /[./\\-][A-Za-z]+$/;
 // What END leaves off: bonds, dots, an open branch, a ring-closure "%" without its digits.
 const NOT_AN_END = /[-=#$:/\\.(%]+$/;
+// Markdown emphasis stars at the edge of a candidate: ** on either side, or matching *...* on both.
+const MARKDOWN_STARS = /^\*{2,}|\*{2,}$|^\*.*\*$/;
+const EDGE_STARS = /^\*+|\*+$/;
+const LEADING_NON_ATOM = /^[^A-Za-z[*]+/;
 
 /** One way to read a run: the text RDKit is given, and the part of the input a match replaces. */
 export interface Reading {
@@ -69,6 +73,17 @@ const withoutTail = (reading: Reading): Reading | undefined => {
   return { start: reading.start, end: reading.start + value.length, smiles: value };
 };
 
+const withoutEdgeStars = (reading: Reading): Reading | undefined => {
+  if (!EDGE_STARS.test(reading.smiles)) return undefined;
+  const leadStars = /^\*+/.exec(reading.smiles)?.[0].length ?? 0;
+  const afterStars = reading.smiles.slice(leadStars);
+  const leadJunk = LEADING_NON_ATOM.exec(afterStars)?.[0].length ?? 0;
+  const start = reading.start + leadStars + leadJunk;
+  const value = afterStars.slice(leadJunk).replace(/\*+$/, '').replace(NOT_AN_END, '');
+  if (value.length === 0) return undefined;
+  return { start, end: start + value.length, smiles: value };
+};
+
 /** A reading as it is, without an unbalanced ")", and each of those with "\\" read as "\". */
 const variantsOf = (base: Reading | undefined): (Reading | undefined)[] => {
   if (base === undefined) return [];
@@ -76,21 +91,36 @@ const variantsOf = (base: Reading | undefined): (Reading | undefined)[] => {
   return [base, closed, unescaped(base), unescaped(closed)];
 };
 
+const expandBase = (base: Reading): (Reading | undefined)[] => {
+  const front = afterKey(base);
+  return [
+    ...variantsOf(base),
+    ...variantsOf(front),
+    ...variantsOf(withoutTail(base)),
+    ...variantsOf(front && withoutTail(front)),
+  ];
+};
+
 /**
  * The readings of one run, in the order to try them (#97, #100): the whole run, then without a
- * word in front, then without a word behind, each with the ")" and "\\" retries.
+ * word in front, then without a word behind, each with the ")" and "\\" retries. When a run has
+ * Markdown-like edge stars (** on either side or * on both), the star-stripped core comes first so
+ * Markdown formatting stays intact and shares the plain placeholder; single-end * tries full first.
  */
 function readingsOf(found: Reading): Reading[] {
-  const front = afterKey(found);
-  const ordered = [
-    ...variantsOf(found),
-    ...variantsOf(front),
-    ...variantsOf(withoutTail(found)),
-    ...variantsOf(front && withoutTail(front)),
-  ].filter(
-    (reading): reading is Reading =>
-      reading !== undefined && atomsIn(reading.smiles) >= MIN_HEAVY_ATOMS,
-  );
+  const stripped = withoutEdgeStars(found);
+  const bases =
+    stripped === undefined
+      ? [found]
+      : MARKDOWN_STARS.test(found.smiles)
+        ? [stripped, found]
+        : [found, stripped];
+  const ordered = bases
+    .flatMap(expandBase)
+    .filter(
+      (reading): reading is Reading =>
+        reading !== undefined && atomsIn(reading.smiles) >= MIN_HEAVY_ATOMS,
+    );
   const seen = new Set<string>();
   return ordered.filter((reading) => {
     const id = `${String(reading.start)} ${String(reading.end)} ${reading.smiles}`;

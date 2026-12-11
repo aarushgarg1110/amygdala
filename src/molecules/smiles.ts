@@ -63,8 +63,10 @@ export function createSmilesDetector(options: SmilesOptions): Detector {
               blockEnd === undefined ? molecule.canonical : text.slice(reading.start, end);
             spans.push({ start: reading.start, end, canonical });
             covered = end;
+            break;
           }
-          break;
+          // A wildcard reading has no InChIKey in denylist mode; keep trying star-stripped readings.
+          if (!reading.smiles.includes('*')) break;
         }
       }
       return spans;
