@@ -5,7 +5,8 @@ import type { TokenMap } from '../engine/token-map.ts';
 import { restoreText } from '../engine/tokenize.ts';
 import type { TrustOptions } from '../engine/trust.ts';
 import type { ChunkRestorer } from '../reply.ts';
-import type { ChunkObserver, MediaKind, Provider, WatchDelta } from './types.ts';
+import { extractTags } from './tags.ts';
+import type { ChunkObserver, MediaKind, Provider, WatchDelta, WatchRequest } from './types.ts';
 
 /** Antigravity CLI (`agy`) hosts decrypted and scanned by default (#158). */
 export const AGY_INTERCEPT_HOSTS: readonly string[] = [
@@ -246,31 +247,59 @@ function createAgyStreamRestorer(map: TokenMap, options?: TrustOptions): ChunkRe
   };
 }
 
-function summarizeAgyPart(part: unknown): string | undefined {
-  if (!isRecord(part) || part.thought === true) return undefined;
-  if (typeof part.text === 'string') return part.text;
-  if (isRecord(part.functionResponse) && typeof part.functionResponse.name === 'string') {
-    const res = part.functionResponse.response;
-    const text = typeof res === 'string' ? res : JSON.stringify(res);
-    return `tool_result: ${part.functionResponse.name}: ${text}`;
-  }
-  if (isRecord(part.functionCall) && typeof part.functionCall.name === 'string') {
-    return `tool_use ${part.functionCall.name}`;
-  }
-  const inline = isRecord(part.inlineData) ? agyMediaKind(part.inlineData) : agyMediaKind(part);
-  return inline === undefined ? '[part]' : `[${inline}]`;
-}
+const AGY_HOOK_TAGS = ['SYSTEM_MESSAGE', 'ADDITIONAL_METADATA'] as const;
+const AGY_USER_TAGS = ['USER_REQUEST'] as const;
 
-function summarizeAgyRequest(body: unknown): string | undefined {
+function inspectAgyRequest(body: unknown): WatchRequest | undefined {
   if (!isRecord(body)) return undefined;
   const req = isRecord(body.request) ? body.request : body;
   if (!Array.isArray(req.contents) || req.contents.length === 0) return undefined;
   const last: unknown = req.contents.at(-1);
   if (!isRecord(last) || !Array.isArray(last.parts)) return undefined;
-  const parts = last.parts
-    .map(summarizeAgyPart)
-    .filter((text): text is string => text !== undefined);
-  return parts.length === 0 ? undefined : parts.join('\n    ');
+
+  const texts: string[] = [];
+  const hooks: string[] = [];
+  const toolResults: string[] = [];
+  for (const part of last.parts) {
+    if (!isRecord(part) || part.thought === true) continue;
+    if (typeof part.text === 'string') {
+      const { extracted: hookParts, rest: afterHooks } = extractTags(part.text, AGY_HOOK_TAGS);
+      hooks.push(...hookParts);
+      const { extracted: userParts, rest } = extractTags(afterHooks, AGY_USER_TAGS);
+      texts.push(...userParts);
+      if (rest.length > 0) texts.push(rest);
+    } else if (isRecord(part.functionResponse) && typeof part.functionResponse.name === 'string') {
+      const res = part.functionResponse.response;
+      const text = typeof res === 'string' ? res : JSON.stringify(res);
+      toolResults.push(`${part.functionResponse.name}: ${text}`);
+    } else if (isRecord(part.functionCall) && typeof part.functionCall.name === 'string') {
+      texts.push(`tool_use ${part.functionCall.name}`);
+    } else {
+      const inline = isRecord(part.inlineData) ? agyMediaKind(part.inlineData) : agyMediaKind(part);
+      texts.push(inline === undefined ? '[part]' : `[${inline}]`);
+    }
+  }
+
+  const joined = texts.join('\n');
+  const hookFields = hooks.length > 0 ? { hooks } : {};
+  if (typeof body.requestType === 'string' && SKIP_NOTE_TYPES.has(body.requestType)) {
+    return {
+      kind: 'internal',
+      label: body.requestType,
+      ...(joined.length > 0 ? { text: joined } : {}),
+      ...hookFields,
+    };
+  }
+  if (toolResults.length > 0 && texts.length === 0) {
+    return { kind: 'tool_result', toolResults, ...hookFields };
+  }
+  if (texts.length === 0 && hooks.length === 0 && toolResults.length === 0) return undefined;
+  return {
+    kind: 'user',
+    ...(joined.length > 0 ? { text: joined } : {}),
+    ...hookFields,
+    ...(toolResults.length > 0 ? { toolResults } : {}),
+  };
 }
 
 function observeAgyPayload(data: unknown, emit: (delta: WatchDelta) => void): void {
@@ -346,7 +375,7 @@ export const agyProvider: Provider = {
   injectNote: injectAgyNote,
   createStreamRestorer: createAgyStreamRestorer,
   restoreWholeReply: restoreAgyReply,
-  summarizeRequest: summarizeAgyRequest,
+  inspectRequest: inspectAgyRequest,
   createStreamObserver: createAgyStreamObserver,
   observeWholeReply: observeAgyWholeReply,
 };

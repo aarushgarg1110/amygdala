@@ -4,13 +4,15 @@ import { StringDecoder } from 'node:string_decoder';
 import { CONTROL_SOCKET } from './control.ts';
 import { isRecord } from './engine/stream.ts';
 import { PLACEHOLDER_CANDIDATE } from './engine/tokenize.ts';
-import type { WatchDelta } from './providers/types.ts';
+import type { WatchDelta, WatchRequest } from './providers/types.ts';
 import type { Decision } from './scrub.ts';
 
 /** Drop a stalled watcher rather than backpressuring live proxy traffic (#157). */
 export const MAX_WATCHER_BUFFER_BYTES = 1024 * 1024;
-const SUMMARY_LIMIT = 600;
-const DELTA_LIMIT = 10_000;
+/** Generous per-block character cap: preserves real prompts/hooks/tool output while bounding blobs. */
+export const MAX_BLOCK_CHARS = 16_000;
+const MAX_TRACKED_REQUESTS = 256;
+const TURN_RULE_WIDTH = 74;
 
 /** One NDJSON event pushed from `serve` to connected `amygdala watch` clients (placeholders only). */
 export type WatchEvent =
@@ -21,7 +23,7 @@ export type WatchEvent =
       readonly provider?: string;
       readonly model: boolean;
       readonly decision: Decision;
-      readonly summary?: string;
+      readonly request?: WatchRequest;
     }
   | {
       readonly type: 'in-start';
@@ -103,7 +105,12 @@ export interface WatchFilter {
   readonly provider?: string;
   readonly modelOnly?: boolean;
   readonly color?: boolean;
+  /** Per-block character cap (defaults to MAX_BLOCK_CHARS). */
+  readonly maxBlockChars?: number;
 }
+
+const isStringArray = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string');
 
 const isDecision = (value: unknown): value is Decision =>
   isRecord(value) &&
@@ -112,6 +119,18 @@ const isDecision = (value: unknown): value is Decision =>
   typeof value.path === 'string' &&
   (value.action === 'forwarded' || value.action === 'tokenized' || value.action === 'blocked') &&
   isRecord(value.hits);
+
+const isWatchRequest = (value: unknown): value is WatchRequest => {
+  if (!isRecord(value)) return false;
+  if (value.kind !== 'user' && value.kind !== 'tool_result' && value.kind !== 'internal') {
+    return false;
+  }
+  if (value.label !== undefined && typeof value.label !== 'string') return false;
+  if (value.text !== undefined && typeof value.text !== 'string') return false;
+  if (value.hooks !== undefined && !isStringArray(value.hooks)) return false;
+  if (value.toolResults !== undefined && !isStringArray(value.toolResults)) return false;
+  return true;
+};
 
 const isWatchDelta = (value: unknown): value is WatchDelta => {
   if (!isRecord(value) || typeof value.kind !== 'string') return false;
@@ -145,7 +164,7 @@ export function parseWatchEvent(line: string): WatchEvent | undefined {
       ...(typeof value.provider === 'string' ? { provider: value.provider } : {}),
       model: value.model,
       decision: value.decision,
-      ...(typeof value.summary === 'string' ? { summary: value.summary } : {}),
+      ...(isWatchRequest(value.request) ? { request: value.request } : {}),
     };
   }
   if (
@@ -186,37 +205,115 @@ const clockOf = (iso: string): string => {
   return Number.isNaN(date.getTime()) ? iso.slice(11, 19) : date.toTimeString().slice(0, 8);
 };
 
-/** Stateful terminal renderer matching e3-live/live.mts across all registered providers (#157). */
+const linesOf = (text: string): readonly string[] => text.split(/\r?\n/);
+
+type ReplyBlock =
+  | { readonly kind: 'text'; text: string }
+  | { readonly kind: 'tool'; readonly name: string; args: string };
+
+interface InFlightReply {
+  readonly time: string;
+  readonly provider: string;
+  thinking: boolean;
+  hasTools: boolean;
+  readonly blocks: ReplyBlock[];
+}
+
+interface RequestMeta {
+  readonly kind: WatchRequest['kind'];
+  readonly label?: string;
+}
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+/**
+ * Stateful terminal renderer for `amygdala watch` (#157): chat-first vertical rail with turn
+ * dividers, highlighted YOU / provider badges, purple tool call+result pairing, blue internal
+ * helper rails, and per-request reply assembly so concurrent events never interleave.
+ */
 export function createWatchFormatter(options: WatchFilter = {}): (event: WatchEvent) => string {
   const color = options.color !== false;
+  const blockLimit = options.maxBlockChars ?? MAX_BLOCK_CHARS;
   const paint = (code: string) => (text: string) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
   const dim = paint('2');
-  const yellow = paint('33;1');
-  const cyan = paint('36');
-  const magenta = paint('35');
-  const green = paint('32');
-  const red = paint('41;97;1');
   const bold = paint('1');
+  const yellow = paint('33;1');
+  const cyan = paint('36;1');
+  const magenta = paint('35;1');
+  const green = paint('32;1');
+  const redBg = paint('41;97;1');
+  const blue = paint('34;1');
+  const gray = paint('90');
+  const greenBg = paint('42;30;1');
+  const cyanBg = paint('46;30;1');
+  const whiteBold = paint('97;1');
 
-  const showText = (text: string, limit = SUMMARY_LIMIT, resume = '') =>
-    (text.length > limit ? `${text.slice(0, limit)}${dim(' …')}` : text).replace(
-      PLACEHOLDER_CANDIDATE,
-      (match) => `${yellow(match)}${resume}`,
-    );
+  const dimResume = color ? '\x1b[2m' : '';
+  const whiteResume = color ? '\x1b[97;1m' : '';
+  const magentaResume = color ? '\x1b[35;1m' : '';
 
-  const showProvider = options.provider === undefined;
-  let inLineOpen = false;
-  let inThinking = false;
+  const cap = (text: string): string =>
+    text.length > blockLimit ? `${text.slice(0, blockLimit)} …` : text;
 
-  const closeLine = () => {
-    if (!inLineOpen) return '';
-    inLineOpen = false;
-    inThinking = false;
-    return '\n';
+  const hi = (text: string, resume = ''): string =>
+    text.replace(PLACEHOLDER_CANDIDATE, (match) => `${yellow(match)}${resume}`);
+
+  const formatHits = (hits: Readonly<Record<string, number>>): string =>
+    Object.entries(hits)
+      .map(([name, count]) => yellow(`${name}=${String(count)}`))
+      .join(' ');
+
+  const turnDivider = (turnNum: number, providerLabel: string, clock: string): string => {
+    const head = `━━━ TURN ${String(turnNum)} · ${providerLabel.toUpperCase()} · ${clock} `;
+    const fill = '━'.repeat(Math.max(4, TURN_RULE_WIDTH - head.length));
+    return bold(`${head}${fill}`);
   };
 
-  const badgeOf = (provider: string | undefined) =>
+  const formatHooks = (hooks: readonly string[] | undefined): string => {
+    if (hooks === undefined || hooks.length === 0) return '';
+    let out = '';
+    for (const hook of hooks) {
+      for (const [i, line] of linesOf(cap(hook)).entries()) {
+        const prefix = i === 0 ? 'hook: ' : '      ';
+        out += `${gray('│')} ${dim(`${prefix}${hi(line, dimResume)}`)}\n`;
+      }
+    }
+    return out;
+  };
+
+  const formatToolResults = (
+    results: readonly string[] | undefined,
+    hits: Readonly<Record<string, number>>,
+  ): string => {
+    if (results === undefined || results.length === 0) return '';
+    const hitText = formatHits(hits);
+    const head =
+      hitText.length > 0
+        ? `${magenta('│')} ${magenta('result (scrubbed · ')}${hitText}${magenta('):')}\n`
+        : `${magenta('│')} ${magenta('result (scrubbed):')}\n`;
+    let out = head;
+    for (const item of results) {
+      for (const line of linesOf(cap(item))) {
+        out += `${magenta('│')} ${hi(line)}\n`;
+      }
+    }
+    return out;
+  };
+
+  const showProvider = options.provider === undefined;
+  const badgeOf = (provider: string | undefined): string =>
     showProvider && provider !== undefined ? `${dim(`[${provider}]`)} ` : '';
+
+  const requestsById = new Map<number, RequestMeta>();
+  const inFlight = new Map<number, InFlightReply>();
+  let turn = 0;
+  let hasOutput = false;
 
   const matches = (event: WatchEvent): boolean => {
     if (options.provider !== undefined && event.provider !== options.provider) return false;
@@ -224,48 +321,180 @@ export function createWatchFormatter(options: WatchFilter = {}): (event: WatchEv
     return true;
   };
 
+  const emitText = (text: string): string => {
+    if (text.length > 0) hasOutput = true;
+    return text;
+  };
+
+  const renderOutbound = (event: Extract<WatchEvent, { type: 'out' }>): string => {
+    const { decision } = event;
+    const clock = clockOf(event.time);
+    const hitText = formatHits(decision.hits);
+    const hitSuffix = hitText.length > 0 ? ` ${hitText}` : '';
+
+    if (decision.action === 'blocked') {
+      const reason = decision.reason === undefined ? '' : ` ${dim(`(${decision.reason})`)}`;
+      return emitText(
+        `${gray('│ net')}      ${dim(clock)} ${badgeOf(event.provider)}${redBg(' BLOCKED ')} ${decision.host} ${decision.method} ${decision.path}${hitSuffix}${reason}\n`,
+      );
+    }
+
+    if (!event.model) {
+      return emitText(
+        `${gray('│ net')}      ${dim(clock)} ${badgeOf(event.provider)}${decision.host}${decision.path} ${dim(`(${decision.action})`)}${hitSuffix}\n`,
+      );
+    }
+
+    const req = event.request;
+    setBounded(
+      requestsById,
+      event.id,
+      {
+        kind: req?.kind ?? 'user',
+        ...(req?.label === undefined ? {} : { label: req.label }),
+      },
+      MAX_TRACKED_REQUESTS,
+    );
+
+    if (req?.kind === 'internal') {
+      const tag = `${event.provider ?? 'model'}:${req.label ?? 'internal'}`;
+      const bracket =
+        hitText.length > 0 ? `${blue(`[${tag} · `)}${hitText}${blue(']')}` : blue(`[${tag}]`);
+      const textLines = req.text !== undefined ? linesOf(cap(req.text)) : [];
+      const [first, ...restLines] = textLines;
+      let out = `${blue('│ internal')} ${dim(clock)} ${bracket}${first !== undefined ? ` ${dim(hi(first, dimResume))}` : ''}\n`;
+      for (const line of restLines) {
+        out += `${blue('│')} ${dim(hi(line, dimResume))}\n`;
+      }
+      return emitText(out + formatHooks(req.hooks));
+    }
+
+    if (req?.kind === 'tool_result') {
+      return emitText(formatHooks(req.hooks) + formatToolResults(req.toolResults, decision.hits));
+    }
+
+    turn += 1;
+    const providerLabel = event.provider ?? 'model';
+    const lead = hasOutput ? '\n' : '';
+    const actionLabel = decision.action === 'tokenized' ? 'scrubbed' : 'forwarded';
+    let out = `${lead}${turnDivider(turn, providerLabel, clock)}\n`;
+    out += `${green('┃')} ${greenBg(' YOU ')} ${dim(`${clock} · outbound (${actionLabel})`)}${hitSuffix}\n`;
+    if (req?.text !== undefined && req.text.length > 0) {
+      for (const line of linesOf(cap(req.text))) {
+        out += `${green('┃')} ${whiteBold(hi(line, whiteResume))}\n`;
+      }
+    }
+    out += formatHooks(req?.hooks);
+    out += formatToolResults(req?.toolResults, decision.hits);
+    return emitText(out);
+  };
+
+  const renderInbound = (
+    state: InFlightReply,
+    meta: RequestMeta | undefined,
+    endTime: string,
+  ): string => {
+    const clock = clockOf(endTime);
+    const thinkingTag = state.thinking ? ' · [thinking]' : '';
+
+    if (meta?.kind === 'internal') {
+      const pieces = state.blocks.map((block) =>
+        block.kind === 'text' ? block.text : `tool: ${block.name} ${block.args}`,
+      );
+      const text = pieces.join('\n').trim();
+      if (text.length === 0) return '';
+      const [first = '', ...restLines] = linesOf(cap(text));
+      let out = `${blue('│')} ${blue('↳')} ${dim(hi(first, dimResume))}\n`;
+      for (const line of restLines) {
+        out += `${blue('│')}   ${dim(hi(line, dimResume))}\n`;
+      }
+      return emitText(out);
+    }
+
+    if (state.hasTools) {
+      let out = '';
+      let showedThinking = false;
+      for (const block of state.blocks) {
+        if (block.kind === 'text') {
+          const trimmed = block.text.trim();
+          if (trimmed.length === 0) continue;
+          const think = !showedThinking ? thinkingTag : '';
+          showedThinking = true;
+          out += `${cyan('│')} ${dim(`${state.provider} (calling tool) ${clock}${think}`)}\n`;
+          for (const line of linesOf(cap(trimmed))) {
+            out += `${cyan('│')} ${dim(hi(line, dimResume))}\n`;
+          }
+        } else {
+          const args =
+            block.args.length > 0 ? ` ${magenta(hi(cap(block.args), magentaResume))}` : '';
+          out += `${magenta('│')} ${magenta(`tool: ${block.name}`)}${args}\n`;
+        }
+      }
+      return emitText(out);
+    }
+
+    const text = state.blocks
+      .filter((block): block is Extract<ReplyBlock, { kind: 'text' }> => block.kind === 'text')
+      .map((block) => block.text)
+      .join('')
+      .trim();
+    if (text.length === 0 && !state.thinking) return '';
+    let out = `${cyan('┃')} ${cyanBg(` ${state.provider.toUpperCase()} `)} ${dim(`${clock} · pre-restore${thinkingTag}`)}\n`;
+    if (text.length > 0) {
+      for (const line of linesOf(cap(text))) {
+        out += `${cyan('┃')} ${hi(line)}\n`;
+      }
+    }
+    return emitText(out);
+  };
+
   return (event) => {
     if (!matches(event)) return '';
-    if (event.type === 'out') {
-      const { decision } = event;
-      const action =
-        decision.action === 'tokenized'
-          ? green('tokenized')
-          : decision.action === 'blocked'
-            ? red(' blocked ')
-            : decision.action;
-      const hits = Object.entries(decision.hits)
-        .map(([name, count]) => ` ${yellow(`${name}=${String(count)}`)}`)
-        .join('');
-      const reason = decision.reason === undefined ? '' : ` ${dim(`(${decision.reason})`)}`;
-      const head = `${closeLine()}${dim(clockOf(event.time))} ${bold('→ out')}  ${badgeOf(event.provider)}${action} ${decision.host} ${decision.method} ${decision.path}${hits}${reason}\n`;
-      if (event.summary === undefined || event.summary.length === 0) return head;
-      return `${head}          ${dim('newest:')} ${showText(event.summary)}\n`;
-    }
+    if (event.type === 'out') return renderOutbound(event);
     if (event.type === 'in-start') {
-      const prefix = closeLine();
-      inLineOpen = true;
-      inThinking = false;
-      return `${prefix}${dim(clockOf(event.time))} ${cyan('← in ')}  ${badgeOf(event.provider)}`;
+      setBounded(
+        inFlight,
+        event.id,
+        {
+          time: event.time,
+          provider: event.provider,
+          thinking: false,
+          hasTools: false,
+          blocks: [],
+        },
+        MAX_TRACKED_REQUESTS,
+      );
+      return '';
     }
     if (event.type === 'in-delta') {
+      const state = inFlight.get(event.id);
+      if (state === undefined) return '';
       const { delta } = event;
       if (delta.kind === 'thinking') {
-        if (inThinking) return '';
-        inThinking = true;
-        return `${dim('[thinking]')} `;
+        state.thinking = true;
+      } else if (delta.kind === 'text') {
+        const prev = state.blocks.at(-1);
+        if (prev?.kind === 'text') prev.text += delta.text;
+        else state.blocks.push({ kind: 'text', text: delta.text });
+      } else if (delta.kind === 'tool_start') {
+        state.hasTools = true;
+        state.blocks.push({ kind: 'tool', name: delta.name, args: '' });
+      } else {
+        const prev = state.blocks.at(-1);
+        if (prev?.kind === 'tool') prev.args += delta.text;
+        else {
+          state.hasTools = true;
+          state.blocks.push({ kind: 'tool', name: 'tool', args: delta.text });
+        }
       }
-      inThinking = false;
-      if (delta.kind === 'tool_start') {
-        return `\n          ${magenta(`tool_use ${delta.name}`)} `;
-      }
-      if (delta.kind === 'tool_args') {
-        const resume = color ? '\x1b[35m' : '';
-        return magenta(showText(delta.text, DELTA_LIMIT, resume));
-      }
-      return showText(delta.text, DELTA_LIMIT);
+      return '';
     }
-    return closeLine();
+    const state = inFlight.get(event.id);
+    inFlight.delete(event.id);
+    const meta = requestsById.get(event.id);
+    requestsById.delete(event.id);
+    if (state === undefined) return '';
+    return renderInbound(state, meta, event.time);
   };
 }
 

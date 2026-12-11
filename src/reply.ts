@@ -84,20 +84,26 @@ const streamed =
       observe?.isActive() && restorer.createStreamObserver !== undefined
         ? (observe.onStart(), restorer.createStreamObserver(observe.onDelta))
         : undefined;
+    let observerEnded = false;
+    const endObserver = () => {
+      if (observer === undefined || observerEnded) return;
+      observerEnded = true;
+      observer.end();
+      observe?.onEnd();
+    };
     const restore = new Transform({
       transform(chunk: Buffer, encoding, done) {
         observer?.push(chunk);
         done(null, chunks.push(chunk));
       },
       flush(done) {
-        if (observer !== undefined) {
-          observer.end();
-          observe?.onEnd();
-        }
+        endObserver();
         done(null, chunks.end());
       },
     });
-    pipeline(reply, restore, response, () => undefined);
+    pipeline(reply, restore, response, () => {
+      endObserver();
+    });
   };
 
 const whole =

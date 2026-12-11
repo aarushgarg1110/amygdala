@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, test } from 'vitest';
 import { agyProvider } from '../src/providers/agy.ts';
 import { claudeProvider } from '../src/providers/claude.ts';
+import { extractTags } from '../src/providers/tags.ts';
 import type { WatchDelta } from '../src/providers/types.ts';
 import type { Decision } from '../src/scrub.ts';
 import {
@@ -46,23 +47,38 @@ const sse = (payload: unknown): Buffer =>
   Buffer.from(`data: ${JSON.stringify(payload)}\n\n`, 'utf8');
 
 describe('watch providers', () => {
-  test('should summarize the newest Claude message across text, tool_result, tool_use, and media blocks', () => {
-    const textOnly = claudeProvider.summarizeRequest?.({
+  test('should extract XML-like tag blocks in linear time without losing surrounding or unclosed text', () => {
+    expect(
+      extractTags('before <tag>one</tag> mid <tag>   </tag> <tag>two</tag> after', ['tag']),
+    ).toEqual({ extracted: ['one', 'two'], rest: 'before  mid   after' });
+    expect(extractTags('plain <tag>unclosed text', ['tag'])).toEqual({
+      extracted: [],
+      rest: 'plain <tag>unclosed text',
+    });
+  });
+
+  test('should classify Claude user turns, system-reminder hooks, tool results, and internal helper calls without stripping content', () => {
+    const textOnly = claudeProvider.inspectRequest?.({
       messages: [
         { role: 'user', content: 'older' },
         { role: 'user', content: 'Check CUST_a2b3c4d5e6f7' },
       ],
     });
-    expect(textOnly).toBe('Check CUST_a2b3c4d5e6f7');
+    expect(textOnly).toEqual({ kind: 'user', text: 'Check CUST_a2b3c4d5e6f7' });
 
-    const rich = claudeProvider.summarizeRequest?.({
+    const rich = claudeProvider.inspectRequest?.({
       messages: [
         {
           role: 'user',
           content: [
+            {
+              type: 'text',
+              text: '<system-reminder>UserPromptSubmit hook: 4.2% context</system-reminder>',
+            },
             { type: 'text', text: 'Look up CUST_a2b3c4d5e6f7' },
             { type: 'tool_result', content: 'ok' },
             { type: 'tool_result', content: [{ type: 'text', text: 'nested' }] },
+            { type: 'tool_result', content: { raw: 1 } },
             { type: 'tool_use', name: 'read_file' },
             { type: 'image' },
             {},
@@ -71,24 +87,95 @@ describe('watch providers', () => {
         },
       ],
     });
-    expect(rich).toContain('Look up CUST_a2b3c4d5e6f7');
-    expect(rich).toContain('tool_result: ok');
-    expect(rich).toContain('tool_result: [{"type":"text","text":"nested"}]');
-    expect(rich).toContain('tool_use read_file');
-    expect(rich).toContain('[image]');
-    expect(rich).toContain('[block]');
-    expect(rich).toContain('raw');
+    expect(rich).toEqual({
+      kind: 'user',
+      text: 'Look up CUST_a2b3c4d5e6f7\ntool_use read_file\n[image]\n[block]\nraw',
+      hooks: ['UserPromptSubmit hook: 4.2% context'],
+      toolResults: ['ok', 'nested', '{"raw":1}'],
+    });
+
+    const toolOnly = claudeProvider.inspectRequest?.({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'tool_result', content: 'CUST_a2b3c4d5e6f7 | MOL_bxc6avfzgq7w' },
+            { type: 'text', text: '<system-reminder>hook note</system-reminder>' },
+          ],
+        },
+      ],
+    });
+    expect(toolOnly).toEqual({
+      kind: 'tool_result',
+      toolResults: ['CUST_a2b3c4d5e6f7 | MOL_bxc6avfzgq7w'],
+      hooks: ['hook note'],
+    });
+
+    const titleBySession = claudeProvider.inspectRequest?.({
+      messages: [{ role: 'user', content: '<session>pull compounds</session>\nWrite a title.' }],
+    });
+    expect(titleBySession).toEqual({
+      kind: 'internal',
+      label: 'title',
+      text: '<session>pull compounds</session>\nWrite a title.',
+    });
+
+    const titleBySystem = claudeProvider.inspectRequest?.({
+      system: [{ type: 'text', text: 'Write a 3-5 word title for this session.' }, 'skip'],
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+    expect(titleBySystem).toEqual({ kind: 'internal', label: 'title', text: 'hello' });
+
+    const suggest = claudeProvider.inspectRequest?.({
+      messages: [{ role: 'user', content: '[SUGGESTION MODE: suggest next prompt]' }],
+    });
+    expect(suggest).toEqual({
+      kind: 'internal',
+      label: 'suggest',
+      text: '[SUGGESTION MODE: suggest next prompt]',
+    });
+
+    const topic = claudeProvider.inspectRequest?.({
+      system: 'Analyze if this message indicates a new conversation topic (isNewTopic).',
+      messages: [{ role: 'user', content: 'compute descriptors' }],
+    });
+    expect(topic).toEqual({
+      kind: 'internal',
+      label: 'topic',
+      text: 'compute descriptors',
+    });
+
+    const hookOnly = claudeProvider.inspectRequest?.({
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: '<system-reminder>only</system-reminder>' }],
+        },
+      ],
+    });
+    expect(hookOnly).toEqual({ kind: 'user', hooks: ['only'] });
+
+    const internalEmpty = claudeProvider.inspectRequest?.({
+      system: 'Write a title for this session.',
+      messages: [{ role: 'user', content: [{ type: 'text', text: '   ' }] }],
+    });
+    expect(internalEmpty).toEqual({ kind: 'internal', label: 'title' });
   });
 
-  test('should return undefined when a Claude body has no messages', () => {
-    expect(claudeProvider.summarizeRequest?.(null)).toBeUndefined();
-    expect(claudeProvider.summarizeRequest?.({ messages: [] })).toBeUndefined();
-    expect(claudeProvider.summarizeRequest?.({ messages: ['bad'] })).toBeUndefined();
+  test('should return undefined when a Claude body has no inspectable messages', () => {
+    expect(claudeProvider.inspectRequest?.(null)).toBeUndefined();
+    expect(claudeProvider.inspectRequest?.({ messages: [] })).toBeUndefined();
+    expect(claudeProvider.inspectRequest?.({ messages: ['bad'] })).toBeUndefined();
     expect(
-      claudeProvider.summarizeRequest?.({ messages: [{ role: 'user', content: 42 }] }),
+      claudeProvider.inspectRequest?.({ messages: [{ role: 'user', content: 42 }] }),
     ).toBeUndefined();
     expect(
-      claudeProvider.summarizeRequest?.({ messages: [{ role: 'user', content: [] }] }),
+      claudeProvider.inspectRequest?.({ messages: [{ role: 'user', content: [] }] }),
+    ).toBeUndefined();
+    expect(
+      claudeProvider.inspectRequest?.({
+        messages: [{ role: 'user', content: [{ type: 'text', text: '   ' }] }],
+      }),
     ).toBeUndefined();
   });
 
@@ -152,8 +239,8 @@ describe('watch providers', () => {
     ]);
   });
 
-  test('should summarize the newest agy content across text, functionResponse, functionCall, and inlineData while skipping thoughts', () => {
-    const summary = agyProvider.summarizeRequest?.({
+  test('should classify agy user turns, SYSTEM_MESSAGE hooks, functionResponse tool results, and internal requestType calls without stripping content', () => {
+    const rich = agyProvider.inspectRequest?.({
       request: {
         contents: [
           { role: 'user', parts: [{ text: 'old' }] },
@@ -162,7 +249,9 @@ describe('watch providers', () => {
             parts: [
               'bad',
               { thought: true, text: 'skip thought' },
-              { text: 'Check CUST_a2b3c4d5e6f7' },
+              {
+                text: '<USER_REQUEST>Check CUST_a2b3c4d5e6f7</USER_REQUEST><ADDITIONAL_METADATA>time=now</ADDITIONAL_METADATA><SYSTEM_MESSAGE>[context] 5%</SYSTEM_MESSAGE>trailing',
+              },
               {
                 functionResponse: { name: 'run_command', response: { output: 'MOL_223344556677' } },
               },
@@ -176,27 +265,67 @@ describe('watch providers', () => {
         ],
       },
     });
-    expect(summary).toContain('Check CUST_a2b3c4d5e6f7');
-    expect(summary).not.toContain('skip thought');
-    expect(summary).toContain('tool_result: run_command: {"output":"MOL_223344556677"}');
-    expect(summary).toContain('tool_result: echo: plain');
-    expect(summary).toContain('tool_use read_file');
-    expect(summary).toContain('[image]');
-    expect(summary).toContain('[document]');
-    expect(summary).toContain('[part]');
+    expect(rich).toEqual({
+      kind: 'user',
+      text: 'Check CUST_a2b3c4d5e6f7\ntrailing\ntool_use read_file\n[image]\n[document]\n[part]',
+      hooks: ['[context] 5%', 'time=now'],
+      toolResults: ['run_command: {"output":"MOL_223344556677"}', 'echo: plain'],
+    });
 
-    const unwrapped = agyProvider.summarizeRequest?.({
+    const unwrapped = agyProvider.inspectRequest?.({
       contents: [{ role: 'user', parts: [{ text: 'direct' }] }],
     });
-    expect(unwrapped).toBe('direct');
+    expect(unwrapped).toEqual({ kind: 'user', text: 'direct' });
+
+    const toolOnly = agyProvider.inspectRequest?.({
+      request: {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { functionResponse: { name: 'read_file', response: 'MOL_223344556677' } },
+              { text: '<SYSTEM_MESSAGE>[context] 7%</SYSTEM_MESSAGE>' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(toolOnly).toEqual({
+      kind: 'tool_result',
+      toolResults: ['read_file: MOL_223344556677'],
+      hooks: ['[context] 7%'],
+    });
+
+    const checkpoint = agyProvider.inspectRequest?.({
+      requestType: 'checkpoint',
+      request: { contents: [{ role: 'user', parts: [{ text: 'summarize checkpoint' }] }] },
+    });
+    expect(checkpoint).toEqual({
+      kind: 'internal',
+      label: 'checkpoint',
+      text: 'summarize checkpoint',
+    });
+
+    const emptyWebSearch = agyProvider.inspectRequest?.({
+      requestType: 'web_search',
+      request: { contents: [{ role: 'user', parts: [{ text: '   ' }] }] },
+    });
+    expect(emptyWebSearch).toEqual({ kind: 'internal', label: 'web_search' });
+
+    const hookOnly = agyProvider.inspectRequest?.({
+      request: {
+        contents: [{ role: 'user', parts: [{ text: '<SYSTEM_MESSAGE>ping</SYSTEM_MESSAGE>' }] }],
+      },
+    });
+    expect(hookOnly).toEqual({ kind: 'user', hooks: ['ping'] });
   });
 
   test('should return undefined when an agy body has no contents', () => {
-    expect(agyProvider.summarizeRequest?.(null)).toBeUndefined();
-    expect(agyProvider.summarizeRequest?.({ request: { contents: [] } })).toBeUndefined();
-    expect(agyProvider.summarizeRequest?.({ request: { contents: ['bad'] } })).toBeUndefined();
+    expect(agyProvider.inspectRequest?.(null)).toBeUndefined();
+    expect(agyProvider.inspectRequest?.({ request: { contents: [] } })).toBeUndefined();
+    expect(agyProvider.inspectRequest?.({ request: { contents: ['bad'] } })).toBeUndefined();
     expect(
-      agyProvider.summarizeRequest?.({
+      agyProvider.inspectRequest?.({
         request: { contents: [{ parts: [{ thought: true, text: 'only' }] }] },
       }),
     ).toBeUndefined();
@@ -333,21 +462,21 @@ describe('WatchHub', () => {
 });
 
 describe('watch formatter', () => {
-  test('should paint outbound tokenized, forwarded, and blocked decisions with yellow hits and newest summary', () => {
+  test('should render turn dividers, highlighted YOU and provider badges, purple tool results, thin calling-tool rails, and blue internal calls', () => {
     const format = createWatchFormatter({ color: true });
-    const tokenized = format({
+
+    // Network telemetry & blocked requests
+    const netFwd = format({
       type: 'out',
       id: 1,
       time: '2026-12-10T15:00:00.000Z',
       provider: 'claude',
-      model: true,
-      decision: DECISION,
-      summary: 'Inspect CUST_a2b3c4d5e6f7',
+      model: false,
+      decision: { ...DECISION, path: '/api/event_logging/v2/batch', action: 'forwarded', hits: {} },
     });
-    expect(tokenized).toContain('\x1b[32mtokenized\x1b[0m');
-    expect(tokenized).toContain('\x1b[33;1mpattern:customer-id=1\x1b[0m');
-    expect(tokenized).toContain('[claude]');
-    expect(tokenized).toContain('\x1b[33;1mCUST_a2b3c4d5e6f7\x1b[0m');
+    expect(netFwd).toContain('│ net');
+    expect(netFwd).toContain('[claude]');
+    expect(netFwd).toContain('(forwarded)');
 
     const blocked = format({
       type: 'out',
@@ -364,23 +493,245 @@ describe('watch formatter', () => {
         hits: {},
       },
     });
-    expect(blocked).toContain('\x1b[41;97;1m blocked \x1b[0m');
+    expect(blocked).toContain('\x1b[41;97;1m BLOCKED \x1b[0m');
     expect(blocked).toContain('(a compressed body cannot be scanned)');
-    expect(blocked).not.toContain('newest:');
 
-    const forwarded = format({
+    // Internal helper call + blue reply
+    const internalOut = format({
       type: 'out',
       id: 3,
       time: '2026-12-10T15:00:02.000Z',
-      model: false,
+      provider: 'claude',
+      model: true,
       decision: { ...DECISION, action: 'forwarded', hits: {} },
+      request: { kind: 'internal', label: 'title', text: 'line1\nline2', hooks: ['h1\nh2'] },
     });
-    expect(forwarded).toContain('forwarded api.anthropic.com');
+    expect(internalOut).toContain('\x1b[34;1m│ internal\x1b[0m');
+    expect(internalOut).toContain('[claude:title]');
+    expect(internalOut).toContain('line2');
+    expect(internalOut).toContain('hook: h1');
+    expect(internalOut).toContain('      h2');
+
+    format({
+      type: 'in-start',
+      id: 3,
+      time: '2026-12-10T15:00:02.000Z',
+      provider: 'claude',
+      host: 'api.anthropic.com',
+      path: '/v1/messages',
+    });
+    format({
+      type: 'in-delta',
+      id: 3,
+      provider: 'claude',
+      delta: { kind: 'text', text: '{"title":"Demo"}\nsecond' },
+    });
+    const internalIn = format({
+      type: 'in-end',
+      id: 3,
+      time: '2026-12-10T15:00:03.000Z',
+      provider: 'claude',
+    });
+    expect(internalIn).toContain('\x1b[34;1m↳\x1b[0m');
+    expect(internalIn).toContain('{"title":"Demo"}');
+    expect(internalIn).toContain('second');
+
+    // User turn 1 -> intermediate tool-calling reply -> purple tool result -> FINAL REPLY
+    const turn1 = format({
+      type: 'out',
+      id: 4,
+      time: '2026-12-10T15:00:04.000Z',
+      provider: 'claude',
+      model: true,
+      decision: DECISION,
+      request: {
+        kind: 'user',
+        text: 'Inspect CUST_a2b3c4d5e6f7',
+        hooks: ['UserPromptSubmit hook: 4.2%'],
+      },
+    });
+    expect(turn1).toContain('━━━ TURN 1 · CLAUDE ·');
+    expect(turn1).toContain('\x1b[42;30;1m YOU \x1b[0m');
+    expect(turn1).toContain('outbound (scrubbed)');
+    expect(turn1).toContain('\x1b[33;1mCUST_a2b3c4d5e6f7\x1b[0m');
+    expect(turn1).toContain('hook: UserPromptSubmit hook: 4.2%');
+
+    // Intermediate calling-tool reply (thin cyan rail + magenta tool call)
+    format({
+      type: 'in-start',
+      id: 4,
+      time: '2026-12-10T15:00:04.000Z',
+      provider: 'claude',
+      host: 'api.anthropic.com',
+      path: '/v1/messages',
+    });
+    format({ type: 'in-delta', id: 4, provider: 'claude', delta: { kind: 'thinking' } });
+    format({
+      type: 'in-delta',
+      id: 4,
+      provider: 'claude',
+      delta: { kind: 'text', text: 'Querying ' },
+    });
+    format({
+      type: 'in-delta',
+      id: 4,
+      provider: 'claude',
+      delta: { kind: 'text', text: 'CUST_a2b3c4d5e6f7…' },
+    });
+    format({
+      type: 'in-delta',
+      id: 4,
+      provider: 'claude',
+      delta: { kind: 'tool_start', name: 'db_query' },
+    });
+    format({
+      type: 'in-delta',
+      id: 4,
+      provider: 'claude',
+      delta: { kind: 'tool_args', text: '{"id":"CUST_a2b3c4d5e6f7"}' },
+    });
+    const callReply = format({
+      type: 'in-end',
+      id: 4,
+      time: '2026-12-10T15:00:05.000Z',
+      provider: 'claude',
+    });
+    expect(callReply).toContain('claude (calling tool)');
+    expect(callReply).toContain('[thinking]');
+    expect(callReply).toContain('\x1b[35;1mtool: db_query\x1b[0m');
+    expect(callReply).toContain('\x1b[33;1mCUST_a2b3c4d5e6f7\x1b[0m\x1b[35;1m"}');
+    expect(callReply).not.toContain('\x1b[46;30;1m CLAUDE \x1b[0m');
+
+    // Tool result round-trip (bold purple header!)
+    const toolResOut = format({
+      type: 'out',
+      id: 5,
+      time: '2026-12-10T15:00:06.000Z',
+      provider: 'claude',
+      model: true,
+      decision: DECISION,
+      request: { kind: 'tool_result', toolResults: ['CUST_a2b3c4d5e6f7 | MOL_bxc6avfzgq7w'] },
+    });
+    expect(toolResOut).toContain('\x1b[35;1mresult (scrubbed · \x1b[0m');
+    expect(toolResOut).toContain('\x1b[33;1mMOL_bxc6avfzgq7w\x1b[0m');
+
+    // Final reply (thick cyan rail + highlighted CLAUDE badge!)
+    format({
+      type: 'in-start',
+      id: 5,
+      time: '2026-12-10T15:00:06.000Z',
+      provider: 'claude',
+      host: 'api.anthropic.com',
+      path: '/v1/messages',
+    });
+    format({ type: 'in-delta', id: 5, provider: 'claude', delta: { kind: 'thinking' } });
+    format({
+      type: 'in-delta',
+      id: 5,
+      provider: 'claude',
+      delta: { kind: 'text', text: 'Here is CUST_a2b3c4d5e6f7\nDone.' },
+    });
+    const finalReply = format({
+      type: 'in-end',
+      id: 5,
+      time: '2026-12-10T15:00:07.000Z',
+      provider: 'claude',
+    });
+    expect(finalReply).toContain('\x1b[36;1m┃\x1b[0m \x1b[46;30;1m CLAUDE \x1b[0m');
+    expect(finalReply).toContain('pre-restore · [thinking]');
+    expect(finalReply).toContain('\x1b[33;1mCUST_a2b3c4d5e6f7\x1b[0m');
+    expect(finalReply).toContain('Done.');
   });
 
-  test('should truncate long outbound summaries with an ellipsis and highlight placeholders in yellow', () => {
-    const format = createWatchFormatter({ color: true });
-    const longText = `CUST_a2b3c4d5e6f7 ${'x'.repeat(700)}`;
+  test('should buffer concurrent inbound replies per request id so interleaved network or internal events never tear output', () => {
+    const format = createWatchFormatter({ color: false });
+
+    const outMain = format({
+      type: 'out',
+      id: 10,
+      time: '2026-12-10T15:00:00.000Z',
+      provider: 'claude',
+      model: true,
+      decision: { ...DECISION, action: 'forwarded', hits: {} },
+      request: { kind: 'user', text: 'explain this' },
+    });
+    expect(outMain).toContain('TURN 1 · CLAUDE');
+
+    // Main reply starts streaming...
+    expect(
+      format({
+        type: 'in-start',
+        id: 10,
+        time: '2026-12-10T15:00:01.000Z',
+        provider: 'claude',
+        host: 'api.anthropic.com',
+        path: '/v1/messages',
+      }),
+    ).toBe('');
+    expect(
+      format({
+        type: 'in-delta',
+        id: 10,
+        provider: 'claude',
+        delta: { kind: 'text', text: 'Part one ' },
+      }),
+    ).toBe('');
+
+    // Interleaved network ping + concurrent internal suggest call + reply!
+    const netPing = format({
+      type: 'out',
+      id: 11,
+      time: '2026-12-10T15:00:02.000Z',
+      provider: 'claude',
+      model: false,
+      decision: {
+        ...DECISION,
+        host: 'downloads.claude.ai',
+        path: '/latest',
+        action: 'forwarded',
+        hits: {},
+      },
+    });
+    expect(netPing).toContain('│ net');
+    expect(netPing).toContain('downloads.claude.ai/latest');
+
+    const suggestOut = format({
+      type: 'out',
+      id: 12,
+      time: '2026-12-10T15:00:02.000Z',
+      provider: 'claude',
+      model: true,
+      decision: DECISION,
+      request: { kind: 'internal', label: 'suggest', text: '[SUGGESTION MODE]' },
+    });
+    expect(suggestOut).toContain('claude:suggest');
+
+    // Main reply finishes cleanly as one unbroken block
+    format({
+      type: 'in-delta',
+      id: 10,
+      provider: 'claude',
+      delta: { kind: 'text', text: 'and part two.' },
+    });
+    const finalOut = format({
+      type: 'in-end',
+      id: 10,
+      time: '2026-12-10T15:00:03.000Z',
+      provider: 'claude',
+    });
+    expect(finalOut).toContain('┃  CLAUDE ');
+    expect(finalOut).toContain('┃ Part one and part two.');
+    // Duplicate in-end or orphan delta is a safe no-op
+    expect(
+      format({ type: 'in-end', id: 10, time: '2026-12-10T15:00:03.000Z', provider: 'claude' }),
+    ).toBe('');
+    expect(
+      format({ type: 'in-delta', id: 999, provider: 'claude', delta: { kind: 'text', text: 'x' } }),
+    ).toBe('');
+  });
+
+  test('should cap oversized blocks with an ellipsis and handle edge-case replies cleanly', () => {
+    const format = createWatchFormatter({ color: true, maxBlockChars: 40 });
     const rendered = format({
       type: 'out',
       id: 1,
@@ -388,52 +739,179 @@ describe('watch formatter', () => {
       provider: 'agy',
       model: true,
       decision: DECISION,
-      summary: longText,
+      request: { kind: 'user', text: `CUST_a2b3c4d5e6f7 ${'x'.repeat(100)}` },
     });
     expect(rendered).toContain('\x1b[33;1mCUST_a2b3c4d5e6f7\x1b[0m');
     expect(rendered).toContain('…');
-    expect(rendered.length).toBeLessThan(850);
-  });
 
-  test('should stream inbound text, deduplicated dim thinking markers, and magenta tool calls with yellow placeholders', () => {
-    const format = createWatchFormatter({ color: true });
-    const out = [
+    // Empty reply with no thinking produces empty output; thinking-only still renders provider badge
+    format({
+      type: 'in-start',
+      id: 2,
+      time: '2026-12-10T15:00:01.000Z',
+      provider: 'agy',
+      host: 'daily-cloudcode-pa.googleapis.com',
+      path: '/v1internal:generateContent',
+    });
+    expect(
+      format({ type: 'in-end', id: 2, time: '2026-12-10T15:00:02.000Z', provider: 'agy' }),
+    ).toBe('');
+
+    format({
+      type: 'in-start',
+      id: 20,
+      time: '2026-12-10T15:00:01.000Z',
+      provider: 'agy',
+      host: 'daily-cloudcode-pa.googleapis.com',
+      path: '/v1internal:generateContent',
+    });
+    format({ type: 'in-delta', id: 20, provider: 'agy', delta: { kind: 'thinking' } });
+    expect(
+      format({ type: 'in-end', id: 20, time: '2026-12-10T15:00:02.000Z', provider: 'agy' }),
+    ).toContain('[thinking]');
+
+    // Two text blocks around a tool call only show [thinking] once
+    format({
+      type: 'in-start',
+      id: 21,
+      time: '2026-12-10T15:00:01.000Z',
+      provider: 'claude',
+      host: 'api.anthropic.com',
+      path: '/v1/messages',
+    });
+    format({ type: 'in-delta', id: 21, provider: 'claude', delta: { kind: 'thinking' } });
+    format({
+      type: 'in-delta',
+      id: 21,
+      provider: 'claude',
+      delta: { kind: 'text', text: 'first' },
+    });
+    format({
+      type: 'in-delta',
+      id: 21,
+      provider: 'claude',
+      delta: { kind: 'tool_start', name: 'Read' },
+    });
+    format({
+      type: 'in-delta',
+      id: 21,
+      provider: 'claude',
+      delta: { kind: 'text', text: 'second' },
+    });
+    const multiText = format({
+      type: 'in-end',
+      id: 21,
+      time: '2026-12-10T15:00:02.000Z',
+      provider: 'claude',
+    });
+    expect(multiText.match(/\[thinking\]/g)).toHaveLength(1);
+    expect(multiText).toContain('second');
+
+    // Tool result with zero hits + tool_args arriving without prior tool_start + blank text before tool
+    const noHitToolRes = format({
+      type: 'out',
+      id: 3,
+      time: '2026-12-10T15:00:03.000Z',
+      provider: 'agy',
+      model: true,
+      decision: { ...DECISION, action: 'forwarded', hits: {} },
+      request: { kind: 'tool_result', toolResults: ['plain'] },
+    });
+    expect(noHitToolRes).toContain('result (scrubbed):');
+
+    format({
+      type: 'in-start',
+      id: 3,
+      time: '2026-12-10T15:00:03.000Z',
+      provider: 'agy',
+      host: 'daily-cloudcode-pa.googleapis.com',
+      path: '/v1internal:generateContent',
+    });
+    format({ type: 'in-delta', id: 3, provider: 'agy', delta: { kind: 'text', text: '   ' } });
+    format({
+      type: 'in-delta',
+      id: 3,
+      provider: 'agy',
+      delta: { kind: 'tool_args', text: '{"a":1}' },
+    });
+    format({
+      type: 'in-delta',
+      id: 3,
+      provider: 'agy',
+      delta: { kind: 'tool_start', name: 'noop' },
+    });
+    const oddToolReply = format({
+      type: 'in-end',
+      id: 3,
+      time: '2026-12-10T15:00:04.000Z',
+      provider: 'agy',
+    });
+    expect(oddToolReply).toContain('tool: tool');
+    expect(oddToolReply).toContain('tool: noop');
+
+    // Internal empty reply and internal tool reply
+    format({
+      type: 'out',
+      id: 4,
+      time: '2026-12-10T15:00:05.000Z',
+      provider: 'agy',
+      model: true,
+      decision: { ...DECISION, action: 'forwarded', hits: {} },
+      request: { kind: 'internal' },
+    });
+    format({
+      type: 'in-start',
+      id: 4,
+      time: '2026-12-10T15:00:05.000Z',
+      provider: 'agy',
+      host: 'daily-cloudcode-pa.googleapis.com',
+      path: '/v1internal:generateContent',
+    });
+    expect(
+      format({ type: 'in-end', id: 4, time: '2026-12-10T15:00:06.000Z', provider: 'agy' }),
+    ).toBe('');
+
+    format({
+      type: 'out',
+      id: 5,
+      time: '2026-12-10T15:00:06.000Z',
+      provider: 'agy',
+      model: true,
+      decision: { ...DECISION, action: 'forwarded', hits: {} },
+      request: { kind: 'internal', label: 'web_search' },
+    });
+    format({
+      type: 'in-start',
+      id: 5,
+      time: '2026-12-10T15:00:06.000Z',
+      provider: 'agy',
+      host: 'daily-cloudcode-pa.googleapis.com',
+      path: '/v1internal:generateContent',
+    });
+    format({
+      type: 'in-delta',
+      id: 5,
+      provider: 'agy',
+      delta: { kind: 'tool_start', name: 'search' },
+    });
+    expect(
+      format({ type: 'in-end', id: 5, time: '2026-12-10T15:00:07.000Z', provider: 'agy' }),
+    ).toContain('tool: search');
+
+    // Bounded tracking map evicts oldest entries cleanly past 256 in-flight starts
+    for (let i = 100; i < 370; i += 1) {
       format({
         type: 'in-start',
-        id: 1,
-        time: '2026-12-10T15:00:00.000Z',
+        id: i,
+        time: '2026-12-10T15:00:08.000Z',
         provider: 'agy',
-        host: 'daily-cloudcode-pa.googleapis.com',
-        path: '/v1internal:streamGenerateContent',
-      }),
-      format({ type: 'in-delta', id: 1, provider: 'agy', delta: { kind: 'thinking' } }),
-      format({ type: 'in-delta', id: 1, provider: 'agy', delta: { kind: 'thinking' } }),
-      format({
-        type: 'in-delta',
-        id: 1,
-        provider: 'agy',
-        delta: { kind: 'text', text: 'Checking CUST_a2b3c4d5e6f7' },
-      }),
-      format({
-        type: 'in-delta',
-        id: 1,
-        provider: 'agy',
-        delta: { kind: 'tool_start', name: 'run_command' },
-      }),
-      format({
-        type: 'in-delta',
-        id: 1,
-        provider: 'agy',
-        delta: { kind: 'tool_args', text: '{"cmd":"echo CUST_a2b3c4d5e6f7"}' },
-      }),
-      format({ type: 'in-end', id: 1, time: '2026-12-10T15:00:01.000Z', provider: 'agy' }),
-      format({ type: 'in-end', id: 1, time: '2026-12-10T15:00:01.000Z', provider: 'agy' }),
-    ].join('');
-    expect(out.match(/\[thinking\]/g)).toHaveLength(1);
-    expect(out).toContain('\x1b[36m← in \x1b[0m');
-    expect(out).toContain('\x1b[35mtool_use run_command\x1b[0m');
-    expect(out).toContain('\x1b[33;1mCUST_a2b3c4d5e6f7\x1b[0m\x1b[35m"}');
-    expect(out.endsWith('\n')).toBe(true);
+        host: 'h',
+        path: '/p',
+      });
+    }
+    expect(
+      format({ type: 'in-end', id: 100, time: '2026-12-10T15:00:09.000Z', provider: 'agy' }),
+    ).toBe('');
   });
 
   test('should strip all ANSI escapes when color is false', () => {
@@ -446,7 +924,7 @@ describe('watch formatter', () => {
         provider: 'claude',
         model: true,
         decision: DECISION,
-        summary: 'CUST_a2b3c4d5e6f7',
+        request: { kind: 'user', text: 'CUST_a2b3c4d5e6f7', hooks: ['h1'] },
       }),
       format({
         type: 'in-start',
@@ -460,13 +938,21 @@ describe('watch formatter', () => {
         type: 'in-delta',
         id: 1,
         provider: 'claude',
+        delta: { kind: 'tool_start', name: 'Bash' },
+      }),
+      format({
+        type: 'in-delta',
+        id: 1,
+        provider: 'claude',
         delta: { kind: 'tool_args', text: '{"a":"CUST_a2b3c4d5e6f7"}' },
       }),
       format({ type: 'in-end', id: 1, time: '2026-12-10T15:00:02.000Z', provider: 'claude' }),
     ].join('');
     expect(out).not.toContain('\x1b[');
     expect(out).not.toContain('[claude]');
+    expect(out).toContain('TURN 1 · CLAUDE');
     expect(out).toContain('CUST_a2b3c4d5e6f7');
+    expect(out).toContain('tool: Bash');
   });
 
   test('should filter events by provider id and by modelOnly', () => {
@@ -500,7 +986,7 @@ describe('watch formatter', () => {
         model: true,
         decision: DECISION,
       }),
-    ).toContain('→ out');
+    ).toContain('TURN 1 · AGY');
   });
 
   test('should parse valid watch NDJSON lines and ignore malformed ones', () => {
@@ -512,7 +998,7 @@ describe('watch formatter', () => {
         provider: 'agy',
         model: true,
         decision: DECISION,
-        summary: 'hi',
+        request: { kind: 'user', text: 'hi', hooks: ['h1'], toolResults: ['r1'] },
       },
       { type: 'out', id: 2, time: '2026-12-10T15:00:00.000Z', model: false, decision: DECISION },
       {
@@ -532,6 +1018,43 @@ describe('watch formatter', () => {
     for (const event of events) {
       expect(parseWatchEvent(JSON.stringify(event))).toEqual(event);
     }
+    // Malformed optional `request` fields are dropped cleanly while keeping the `out` event.
+    expect(
+      parseWatchEvent(
+        JSON.stringify({
+          type: 'out',
+          id: 9,
+          time: '2026-12-10T15:00:00.000Z',
+          model: true,
+          decision: DECISION,
+          request: { kind: 'bogus' },
+        }),
+      ),
+    ).toEqual({
+      type: 'out',
+      id: 9,
+      time: '2026-12-10T15:00:00.000Z',
+      model: true,
+      decision: DECISION,
+    });
+    for (const badReq of [
+      { kind: 'user', label: 1 },
+      { kind: 'user', text: 1 },
+      { kind: 'user', hooks: [1] },
+      { kind: 'user', toolResults: 'bad' },
+    ]) {
+      const parsed = parseWatchEvent(
+        JSON.stringify({
+          type: 'out',
+          id: 10,
+          time: '2026-12-10T15:00:00.000Z',
+          model: true,
+          decision: DECISION,
+          request: badReq,
+        }),
+      );
+      expect(parsed?.type === 'out' && parsed.request).toBeUndefined();
+    }
     expect(parseWatchEvent('not-json')).toBeUndefined();
     expect(parseWatchEvent(JSON.stringify({ ok: true }))).toBeUndefined();
     expect(parseWatchEvent(JSON.stringify({ type: 'unknown', id: 1 }))).toBeUndefined();
@@ -543,21 +1066,5 @@ describe('watch formatter', () => {
     expect(
       parseWatchEvent(JSON.stringify({ type: 'in-delta', id: 1, provider: 'agy', delta: 'bad' })),
     ).toBeUndefined();
-  });
-
-  test.skip('should classify Claude user turns, system-reminder hooks, tool results, and internal helper calls without stripping content', () => {
-    // Implemented in the watch UX commit (#157).
-  });
-
-  test.skip('should classify agy user turns, SYSTEM_MESSAGE hooks, functionResponse tool results, and internal requestType calls without stripping content', () => {
-    // Implemented in the watch UX commit (#157).
-  });
-
-  test.skip('should render turn dividers, highlighted YOU and provider badges, purple tool results, thin calling-tool rails, and blue internal calls', () => {
-    // Implemented in the watch UX commit (#157).
-  });
-
-  test.skip('should buffer concurrent inbound replies per request id so interleaved network or internal events never tear output', () => {
-    // Implemented in the watch UX commit (#157).
   });
 });

@@ -2,7 +2,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { restoreMessage } from '../engine/restore.ts';
 import { isRecord, StreamParser, type StreamEvent } from '../engine/stream.ts';
 import { restoringChunks } from '../reply.ts';
-import type { ChunkObserver, MediaKind, Provider, WatchDelta } from './types.ts';
+import { extractTags } from './tags.ts';
+import type { ChunkObserver, MediaKind, Provider, WatchDelta, WatchRequest } from './types.ts';
 
 /** Domains Anthropic owns: a host belongs to Anthropic when it matches or sits under one (#152). */
 export const CLAUDE_VENDOR_DOMAINS: readonly string[] = [
@@ -36,28 +37,97 @@ function claudeMediaKind(record: Readonly<Record<string, unknown>>): MediaKind |
   return mediaType.startsWith('image/') ? 'image' : 'document';
 }
 
-function summarizeClaudeBlock(block: unknown): string {
-  if (!isRecord(block)) return String(block);
-  if (block.type === 'text' && typeof block.text === 'string') return block.text;
-  if (block.type === 'tool_result') {
-    const content =
-      typeof block.content === 'string' ? block.content : JSON.stringify(block.content);
-    return `tool_result: ${content}`;
-  }
-  if (block.type === 'tool_use' && typeof block.name === 'string') return `tool_use ${block.name}`;
-  return `[${typeof block.type === 'string' ? block.type : 'block'}]`;
+const CLAUDE_HOOK_TAGS = ['system-reminder'] as const;
+
+function claudeSystemText(system: unknown): string {
+  if (typeof system === 'string') return system;
+  if (!Array.isArray(system)) return '';
+  return system
+    .map((block) => (isRecord(block) && typeof block.text === 'string' ? block.text : ''))
+    .filter((text) => text.length > 0)
+    .join('\n');
 }
 
-function summarizeClaudeRequest(body: unknown): string | undefined {
+function claudeToolResultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (
+    Array.isArray(content) &&
+    content.length > 0 &&
+    content.every((item) => isRecord(item) && item.type === 'text' && typeof item.text === 'string')
+  ) {
+    return content.map((item) => (item as { text: string }).text).join('\n');
+  }
+  return JSON.stringify(content);
+}
+
+function classifyClaudeInternal(text: string, systemText: string): string | undefined {
+  if (text.includes('[SUGGESTION MODE:')) return 'suggest';
+  if (
+    text.includes('<session>') ||
+    (/\btitle\b/i.test(systemText) && /\b(?:session|conversation)\b/i.test(systemText))
+  ) {
+    return 'title';
+  }
+  if (systemText.includes('isNewTopic') || systemText.includes('new conversation topic')) {
+    return 'topic';
+  }
+  return undefined;
+}
+
+function inspectClaudeRequest(body: unknown): WatchRequest | undefined {
   if (!isRecord(body) || !Array.isArray(body.messages) || body.messages.length === 0) {
     return undefined;
   }
   const last: unknown = body.messages.at(-1);
   if (!isRecord(last)) return undefined;
-  if (typeof last.content === 'string') return last.content;
-  if (!Array.isArray(last.content)) return undefined;
-  const parts = last.content.map(summarizeClaudeBlock);
-  return parts.length === 0 ? undefined : parts.join('\n    ');
+  const blocks: readonly unknown[] =
+    typeof last.content === 'string'
+      ? [{ type: 'text', text: last.content }]
+      : Array.isArray(last.content)
+        ? last.content
+        : [];
+  if (blocks.length === 0) return undefined;
+
+  const texts: string[] = [];
+  const hooks: string[] = [];
+  const toolResults: string[] = [];
+  for (const block of blocks) {
+    if (!isRecord(block)) {
+      texts.push(String(block));
+    } else if (block.type === 'text' && typeof block.text === 'string') {
+      const { extracted, rest } = extractTags(block.text, CLAUDE_HOOK_TAGS);
+      hooks.push(...extracted);
+      if (rest.length > 0) texts.push(rest);
+    } else if (block.type === 'tool_result') {
+      toolResults.push(claudeToolResultText(block.content));
+    } else if (block.type === 'tool_use' && typeof block.name === 'string') {
+      texts.push(`tool_use ${block.name}`);
+    } else {
+      texts.push(`[${typeof block.type === 'string' ? block.type : 'block'}]`);
+    }
+  }
+
+  const joined = texts.join('\n');
+  const hookFields = hooks.length > 0 ? { hooks } : {};
+  const internal = classifyClaudeInternal(joined, claudeSystemText(body.system));
+  if (internal !== undefined) {
+    return {
+      kind: 'internal',
+      label: internal,
+      ...(joined.length > 0 ? { text: joined } : {}),
+      ...hookFields,
+    };
+  }
+  if (toolResults.length > 0 && texts.length === 0) {
+    return { kind: 'tool_result', toolResults, ...hookFields };
+  }
+  if (texts.length === 0 && hooks.length === 0 && toolResults.length === 0) return undefined;
+  return {
+    kind: 'user',
+    ...(joined.length > 0 ? { text: joined } : {}),
+    ...hookFields,
+    ...(toolResults.length > 0 ? { toolResults } : {}),
+  };
 }
 
 function emitClaudeEvent(event: StreamEvent, emit: (delta: WatchDelta) => void): void {
@@ -134,7 +204,7 @@ export const claudeProvider: Provider = {
   mediaKind: claudeMediaKind,
   createStreamRestorer: (map, trust) => restoringChunks(map, trust),
   restoreWholeReply: (body, map, trust) => restoreMessage(body, map, trust),
-  summarizeRequest: summarizeClaudeRequest,
+  inspectRequest: inspectClaudeRequest,
   createStreamObserver: createClaudeStreamObserver,
   observeWholeReply: observeClaudeWholeReply,
 };

@@ -314,9 +314,9 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
       const id = ++nextId;
       const { watch } = options;
       if (watch?.hasWatchers()) {
-        const summary =
+        const watched =
           verdict.action !== 'blocked' && verdict.outBody !== undefined
-            ? provider?.summarizeRequest?.(verdict.outBody)
+            ? provider?.inspectRequest?.(verdict.outBody)
             : undefined;
         watch.emit({
           type: 'out',
@@ -329,7 +329,7 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
             action: verdict.action,
             reason: verdict.reason,
           },
-          ...(summary === undefined ? {} : { summary }),
+          ...(watched === undefined ? {} : { request: watched }),
         });
       }
       if (verdict.action !== 'blocked') {

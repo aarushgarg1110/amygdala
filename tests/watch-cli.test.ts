@@ -114,12 +114,14 @@ describe('serve + watch integration', () => {
     );
     expect(reply.body.toString('utf8')).toContain('Saw CUST-9876');
 
-    await waitFor(() => output.includes('tool_use Read') && output.includes('{"id":"CUST_'));
+    await waitFor(() => output.includes('tool: Read') && output.includes('{"id":"CUST_'));
     stopWatch?.();
     const outcome = await watching;
     expect(outcome.exitCode).toBe(0);
-    expect(output).toContain('tokenized api.anthropic.com POST /v1/messages');
-    expect(output).toContain('newest: Look up CUST_');
+    expect(output).toContain('TURN 1 · CLAUDE');
+    expect(output).toContain('YOU');
+    expect(output).toContain('Look up CUST_');
+    expect(output).toContain('claude (calling tool)');
     expect(output).toContain('[thinking]');
     expect(output).toContain('Saw CUST_');
     // Safety invariant: real value must NEVER appear in the watch stream.
@@ -219,10 +221,12 @@ describe('serve + watch integration', () => {
     stopWatch?.();
     const outcome = await watching;
     expect(outcome.exitCode).toBe(0);
-    expect(output).toContain('newest: Check CUST_');
+    expect(output).toContain('TURN 1 · AGY');
+    expect(output).toContain('Check CUST_');
     expect(output).toContain('[thinking]');
     expect(output).toContain('Agy saw CUST_');
-    expect(output).toContain('tool_use run_command');
+    expect(output).toContain('tool: run_command');
+    expect(output).toContain('AGY');
     expect(output).toContain('Whole CUST_');
     expect(output).not.toContain('CUST-4321');
   });
@@ -271,7 +275,7 @@ describe('serve + watch integration', () => {
     );
     expect(reply.reply.statusCode).toBe(400);
 
-    await waitFor(() => allOut.includes('blocked') && allOut.includes('/log'));
+    await waitFor(() => allOut.includes('BLOCKED') && allOut.includes('/log'));
     stopAll?.();
     stopModelOnly?.();
     await Promise.all([wAll, wModel]);

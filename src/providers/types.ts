@@ -5,6 +5,20 @@ import type { ChunkRestorer } from '../reply.ts';
 /** Embedded binary media kind counted in audit logs without tokenizing its payload. */
 export type MediaKind = 'image' | 'document';
 
+/** Structured outbound turn extracted from a post-tokenization model request for `amygdala watch` (#157). */
+export interface WatchRequest {
+  /** Whether this is a user turn, a tool-result round-trip, or a vendor internal helper call. */
+  readonly kind: 'user' | 'tool_result' | 'internal';
+  /** Short internal tag when `kind === 'internal'` (e.g. 'title', 'suggest', 'topic', 'checkpoint'). */
+  readonly label?: string;
+  /** Primary user or internal prompt text (placeholders only; zero content stripped). */
+  readonly text?: string;
+  /** Hook or system-injected context sent alongside the turn (placeholders only; zero content stripped). */
+  readonly hooks?: readonly string[];
+  /** Scrubbed tool results returned to the model (placeholders only; zero content stripped). */
+  readonly toolResults?: readonly string[];
+}
+
 /** One pre-restore piece of an inbound model reply shown by `amygdala watch` (#157). */
 export type WatchDelta =
   | { readonly kind: 'text'; readonly text: string }
@@ -51,6 +65,6 @@ export interface Provider extends RequestSchema, ReplyRestorer {
   readonly isModelRequest: (host: string, method: string, path: string) => boolean;
   /** Optionally appends amygdala's session note into a parsed model request body (#158). */
   readonly injectNote?: (body: unknown, note: string) => unknown;
-  /** Extracts the newest scrubbed turn from a parsed model request for `amygdala watch` (#157). */
-  readonly summarizeRequest?: (body: unknown) => string | undefined;
+  /** Extracts the structured newest turn from a post-tokenization model request for `amygdala watch` (#157). */
+  readonly inspectRequest?: (body: unknown) => WatchRequest | undefined;
 }
