@@ -11,7 +11,7 @@ const KEY_BLOCK_CHARS = 14;
 const INCHIKEY_RUN = /(?<![A-Za-z0-9])[A-Z]{14}-[A-Z]{10}-[A-Z](?![A-Za-z0-9])/g;
 const INCHI_RUN = /InChI=1S?\/[^\s"'<>`\\|\]}*]+/g;
 // Standard InChI starts with a capital-letter formula and carries at least one lowercase layer (/c, /h, ...).
-const VALID_INCHI = /^InChI=1S?\/[A-Z][A-Za-z0-9.]*(?:\/[a-z][^\s"'<>`\\|\]}*]*)+$/;
+const VALID_INCHI = /^InChI=1S?\/[A-Z][A-Za-z0-9.]*(?:\/[a-z][^/\s"'<>`\\|\]}*]*)+$/;
 const TRAILING_PUNCT = /[.,;:!?]+$/;
 
 export interface InchiKeyOptions {
