@@ -37,7 +37,22 @@ function claudeMediaKind(record: Readonly<Record<string, unknown>>): MediaKind |
   return mediaType.startsWith('image/') ? 'image' : 'document';
 }
 
-const CLAUDE_HOOK_TAGS = ['system-reminder'] as const;
+const CLAUDE_HOOK_TAGS = ['system-reminder', 'total_tokens'] as const;
+const MAX_INTERNAL_SYSTEM_CHARS = 1500;
+const CLAUDE_HARNESS_PREFIXES: readonly string[] = [
+  'SessionStart:',
+  'UserPromptSubmit',
+  'PreToolUse:',
+  'PostToolUse:',
+  '# Environment\n',
+  'The following deferred tools ',
+  'The following MCP servers ',
+  'Available agent types for the Agent tool:',
+  '# MCP Server Instructions',
+];
+
+const isClaudeHarnessBlock = (text: string): boolean =>
+  CLAUDE_HARNESS_PREFIXES.some((prefix) => text.startsWith(prefix));
 
 function claudeSystemText(system: unknown): string {
   if (typeof system === 'string') return system;
@@ -60,15 +75,25 @@ function claudeToolResultText(content: unknown): string {
   return JSON.stringify(content);
 }
 
-function classifyClaudeInternal(text: string, systemText: string): string | undefined {
+function classifyClaudeInternal(
+  text: string,
+  systemText: string,
+  hasTools: boolean,
+): string | undefined {
   if (text.includes('[SUGGESTION MODE:')) return 'suggest';
+  if (hasTools) return undefined;
   if (
     text.includes('<session>') ||
-    (/\btitle\b/i.test(systemText) && /\b(?:session|conversation)\b/i.test(systemText))
+    (systemText.length < MAX_INTERNAL_SYSTEM_CHARS &&
+      /\btitle\b/i.test(systemText) &&
+      /\b(?:session|conversation)\b/i.test(systemText))
   ) {
     return 'title';
   }
-  if (systemText.includes('isNewTopic') || systemText.includes('new conversation topic')) {
+  if (
+    systemText.length < MAX_INTERNAL_SYSTEM_CHARS &&
+    (systemText.includes('isNewTopic') || systemText.includes('new conversation topic'))
+  ) {
     return 'topic';
   }
   return undefined;
@@ -97,7 +122,10 @@ function inspectClaudeRequest(body: unknown): WatchRequest | undefined {
     } else if (block.type === 'text' && typeof block.text === 'string') {
       const { extracted, rest } = extractTags(block.text, CLAUDE_HOOK_TAGS);
       hooks.push(...extracted);
-      if (rest.length > 0) texts.push(rest);
+      if (rest.length > 0) {
+        if (isClaudeHarnessBlock(rest)) hooks.push(rest);
+        else texts.push(rest);
+      }
     } else if (block.type === 'tool_result') {
       toolResults.push(claudeToolResultText(block.content));
     } else if (block.type === 'tool_use' && typeof block.name === 'string') {
@@ -109,7 +137,8 @@ function inspectClaudeRequest(body: unknown): WatchRequest | undefined {
 
   const joined = texts.join('\n');
   const hookFields = hooks.length > 0 ? { hooks } : {};
-  const internal = classifyClaudeInternal(joined, claudeSystemText(body.system));
+  const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+  const internal = classifyClaudeInternal(joined, claudeSystemText(body.system), hasTools);
   if (internal !== undefined) {
     return {
       kind: 'internal',

@@ -247,7 +247,7 @@ function createAgyStreamRestorer(map: TokenMap, options?: TrustOptions): ChunkRe
   };
 }
 
-const AGY_HOOK_TAGS = ['SYSTEM_MESSAGE', 'ADDITIONAL_METADATA'] as const;
+const AGY_HOOK_TAGS = ['SYSTEM_MESSAGE', 'ADDITIONAL_METADATA', 'USER_SETTINGS_CHANGE'] as const;
 const AGY_USER_TAGS = ['USER_REQUEST'] as const;
 
 function inspectAgyRequest(body: unknown): WatchRequest | undefined {

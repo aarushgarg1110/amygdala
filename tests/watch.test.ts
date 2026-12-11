@@ -95,12 +95,16 @@ describe('watch providers', () => {
     });
 
     const toolOnly = claudeProvider.inspectRequest?.({
+      system: 'Main agent prompt mentioning title and session.',
+      tools: [{ name: 'Bash' }],
       messages: [
         {
           role: 'user',
           content: [
             { type: 'tool_result', content: 'CUST_a2b3c4d5e6f7 | MOL_bxc6avfzgq7w' },
             { type: 'text', text: '<system-reminder>hook note</system-reminder>' },
+            { type: 'text', text: 'The following deferred tools are now available' },
+            { type: 'text', text: '<total_tokens>1000 tokens left</total_tokens>' },
           ],
         },
       ],
@@ -108,7 +112,26 @@ describe('watch providers', () => {
     expect(toolOnly).toEqual({
       kind: 'tool_result',
       toolResults: ['CUST_a2b3c4d5e6f7 | MOL_bxc6avfzgq7w'],
-      hooks: ['hook note'],
+      hooks: ['hook note', 'The following deferred tools are now available', '1000 tokens left'],
+    });
+
+    const agentWithTools = claudeProvider.inspectRequest?.({
+      system: 'Main agent prompt mentioning title and session.',
+      tools: [{ name: 'Bash' }],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'SessionStart:startup hook success: ready' },
+            { type: 'text', text: 'Run one bash command' },
+          ],
+        },
+      ],
+    });
+    expect(agentWithTools).toEqual({
+      kind: 'user',
+      text: 'Run one bash command',
+      hooks: ['SessionStart:startup hook success: ready'],
     });
 
     const titleBySession = claudeProvider.inspectRequest?.({
@@ -250,7 +273,7 @@ describe('watch providers', () => {
               'bad',
               { thought: true, text: 'skip thought' },
               {
-                text: '<USER_REQUEST>Check CUST_a2b3c4d5e6f7</USER_REQUEST><ADDITIONAL_METADATA>time=now</ADDITIONAL_METADATA><SYSTEM_MESSAGE>[context] 5%</SYSTEM_MESSAGE>trailing',
+                text: '<USER_REQUEST>Check CUST_a2b3c4d5e6f7</USER_REQUEST><ADDITIONAL_METADATA>time=now</ADDITIONAL_METADATA><SYSTEM_MESSAGE>[context] 5%</SYSTEM_MESSAGE><USER_SETTINGS_CHANGE>Model changed</USER_SETTINGS_CHANGE>trailing',
               },
               {
                 functionResponse: { name: 'run_command', response: { output: 'MOL_223344556677' } },
@@ -268,7 +291,7 @@ describe('watch providers', () => {
     expect(rich).toEqual({
       kind: 'user',
       text: 'Check CUST_a2b3c4d5e6f7\ntrailing\ntool_use read_file\n[image]\n[document]\n[part]',
-      hooks: ['[context] 5%', 'time=now'],
+      hooks: ['[context] 5%', 'time=now', 'Model changed'],
       toolResults: ['run_command: {"output":"MOL_223344556677"}', 'echo: plain'],
     });
 
