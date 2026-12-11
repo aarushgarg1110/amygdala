@@ -18,6 +18,9 @@ export const LOG_FILE = 'proxy.log';
 /** Long enough to type the password into the Keychain dialog. */
 export const START_TIMEOUT_MS = 120_000;
 const POLL_MS = 250;
+const BOOTSTRAP_RETRY_EXIT = 5;
+const BOOTSTRAP_MAX_ATTEMPTS = 4;
+const BOOTSTRAP_RETRY_MS = 300;
 const LOG_TAIL_LINES = 20;
 // What `serve --agent` writes when it refuses to start; `start` stops waiting when it sees one.
 const REFUSAL = /^amygdala serve: .*$/m;
@@ -138,11 +141,23 @@ export async function start(dir: string, deps: AgentDeps): Promise<string[]> {
     deps.run(LAUNCHCTL, ['bootout', `${domain}/${label}`]);
   }
   const offset = logSize(log);
-  const loaded = deps.run(LAUNCHCTL, ['bootstrap', domain, plist]);
+  let loaded = deps.run(LAUNCHCTL, ['bootstrap', domain, plist]);
+  for (
+    let attempt = 1;
+    loaded.status === BOOTSTRAP_RETRY_EXIT && attempt < BOOTSTRAP_MAX_ATTEMPTS;
+    attempt += 1
+  ) {
+    await sleep(BOOTSTRAP_RETRY_MS);
+    loaded = deps.run(LAUNCHCTL, ['bootstrap', domain, plist]);
+  }
   if (loaded.status !== 0) {
     rmSync(plist, { force: true });
+    const hint =
+      loaded.status === BOOTSTRAP_RETRY_EXIT
+        ? ' (run `amygdala start` from an interactive terminal if this persists)'
+        : '';
     throw new AgentError(
-      `launchctl bootstrap failed (exit ${String(loaded.status)}): ${loaded.stderr.trim()}`,
+      `launchctl bootstrap failed (exit ${String(loaded.status)}): ${loaded.stderr.trim()}${hint}`,
     );
   }
 

@@ -42,6 +42,7 @@ describe('default intercept hosts and help (#150)', () => {
       'mcp-proxy.anthropic.com',
       'claude.ai',
       'code.claude.com',
+      'platform.claude.com',
       'downloads.claude.ai',
       'http-intake.logs.us5.datadoghq.com',
       'daily-cloudcode-pa.googleapis.com',
@@ -73,5 +74,10 @@ describe('default intercept hosts and help (#150)', () => {
       '\nKeeps confidential strings out of what Claude Code and Antigravity CLI (agy) send upstream.\n',
     );
     expect(help).not.toMatch(/pre-alpha|nothing works/i);
+  });
+
+  test('includes platform.claude.com in default intercept hosts (#168)', () => {
+    expect(DEFAULT_INTERCEPT_HOSTS).toContain('platform.claude.com');
+    expect(hostsOf(DEFAULT_CONFIG)).toContain('platform.claude.com');
   });
 });
