@@ -39,20 +39,6 @@ function claudeMediaKind(record: Readonly<Record<string, unknown>>): MediaKind |
 
 const CLAUDE_HOOK_TAGS = ['system-reminder', 'total_tokens'] as const;
 const MAX_INTERNAL_SYSTEM_CHARS = 1500;
-const CLAUDE_HARNESS_PREFIXES: readonly string[] = [
-  'SessionStart:',
-  'UserPromptSubmit',
-  'PreToolUse:',
-  'PostToolUse:',
-  '# Environment\n',
-  'The following deferred tools ',
-  'The following MCP servers ',
-  'Available agent types for the Agent tool:',
-  '# MCP Server Instructions',
-];
-
-const isClaudeHarnessBlock = (text: string): boolean =>
-  CLAUDE_HARNESS_PREFIXES.some((prefix) => text.startsWith(prefix));
 
 function claudeSystemText(system: unknown): string {
   if (typeof system === 'string') return system;
@@ -99,53 +85,59 @@ function classifyClaudeInternal(
   return undefined;
 }
 
-function trailingUserBlocks(messages: readonly unknown[]): readonly unknown[] {
+function contentBlocksOf(content: unknown): readonly unknown[] {
+  if (typeof content === 'string') return [{ type: 'text', text: content }];
+  if (Array.isArray(content)) {
+    const items: unknown[] = content;
+    return items;
+  }
+  return [];
+}
+
+/** Collects every message after the last assistant turn (Claude Code appends trailing `role: "system"` messages). */
+function trailingTurnMessages(messages: readonly unknown[]): readonly Record<string, unknown>[] {
   const trailing: Record<string, unknown>[] = [];
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i];
     if (!isRecord(msg)) break;
-    if (trailing.length > 0 && msg.role !== 'user') break;
+    if (trailing.length > 0 && msg.role === 'assistant') break;
     trailing.push(msg);
-    if (msg.role !== 'user') break;
+    if (msg.role === 'assistant') break;
   }
   trailing.reverse();
-  const blocks: unknown[] = [];
-  for (const msg of trailing) {
-    if (typeof msg.content === 'string') blocks.push({ type: 'text', text: msg.content });
-    else if (Array.isArray(msg.content)) {
-      const items: unknown[] = msg.content;
-      blocks.push(...items);
-    }
-  }
-  return blocks;
+  return trailing;
 }
 
 function inspectClaudeRequest(body: unknown): WatchRequest | undefined {
   if (!isRecord(body) || !Array.isArray(body.messages) || body.messages.length === 0) {
     return undefined;
   }
-  const blocks = trailingUserBlocks(body.messages);
-  if (blocks.length === 0) return undefined;
+  const trailing = trailingTurnMessages(body.messages);
+  if (trailing.length === 0) return undefined;
 
   const texts: string[] = [];
   const hooks: string[] = [];
   const toolResults: string[] = [];
-  for (const block of blocks) {
-    if (!isRecord(block)) {
-      texts.push(String(block));
-    } else if (block.type === 'text' && typeof block.text === 'string') {
-      const { extracted, rest } = extractTags(block.text, CLAUDE_HOOK_TAGS);
-      hooks.push(...extracted);
-      if (rest.length > 0) {
-        if (isClaudeHarnessBlock(rest)) hooks.push(rest);
-        else texts.push(rest);
+  for (const msg of trailing) {
+    const blocks = contentBlocksOf(msg.content);
+    const isSystemMsg = msg.role === 'system';
+    for (const block of blocks) {
+      if (!isRecord(block)) {
+        texts.push(String(block));
+      } else if (block.type === 'text' && typeof block.text === 'string') {
+        const { extracted, rest } = extractTags(block.text, CLAUDE_HOOK_TAGS);
+        hooks.push(...extracted);
+        if (rest.length > 0) {
+          if (isSystemMsg) hooks.push(rest);
+          else texts.push(rest);
+        }
+      } else if (block.type === 'tool_result') {
+        toolResults.push(claudeToolResultText(block.content));
+      } else if (block.type === 'tool_use' && typeof block.name === 'string') {
+        texts.push(`tool_use ${block.name}`);
+      } else {
+        texts.push(`[${typeof block.type === 'string' ? block.type : 'block'}]`);
       }
-    } else if (block.type === 'tool_result') {
-      toolResults.push(claudeToolResultText(block.content));
-    } else if (block.type === 'tool_use' && typeof block.name === 'string') {
-      texts.push(`tool_use ${block.name}`);
-    } else {
-      texts.push(`[${typeof block.type === 'string' ? block.type : 'block'}]`);
     }
   }
 

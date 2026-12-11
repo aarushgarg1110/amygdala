@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { agyProvider } from '../src/providers/agy.ts';
 import { claudeProvider } from '../src/providers/claude.ts';
@@ -121,11 +123,17 @@ describe('watch providers', () => {
       system: 'Main agent prompt mentioning title and session.',
       tools: [{ name: 'Bash' }],
       messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash' }] },
         {
           role: 'user',
           content: [
             { type: 'tool_result', content: 'CUST_a2b3c4d5e6f7 | MOL_bxc6avfzgq7w' },
             { type: 'text', text: '<system-reminder>hook note</system-reminder>' },
+          ],
+        },
+        {
+          role: 'system',
+          content: [
             { type: 'text', text: 'The following deferred tools are now available' },
             { type: 'text', text: '<total_tokens>1000 tokens left</total_tokens>' },
           ],
@@ -142,13 +150,8 @@ describe('watch providers', () => {
       system: 'Main agent prompt mentioning title and session.',
       tools: [{ name: 'Bash' }],
       messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'SessionStart:startup hook success: ready' },
-            { type: 'text', text: 'Run one bash command' },
-          ],
-        },
+        { role: 'user', content: 'Run one bash command' },
+        { role: 'system', content: 'SessionStart:startup hook success: ready' },
       ],
     });
     expect(agentWithTools).toEqual({
@@ -206,6 +209,24 @@ describe('watch providers', () => {
       messages: [{ role: 'user', content: [{ type: 'text', text: '   ' }] }],
     });
     expect(internalEmpty).toEqual({ kind: 'internal', label: 'title' });
+
+    // Real recorded Claude Code wire fixtures with trailing `role: "system"` messages
+    const fixtureRoot = join(import.meta.dirname, 'fixtures', 'claude-code');
+    const threadFirst: unknown = JSON.parse(
+      readFileSync(join(fixtureRoot, 'thread-first', 'request.json'), 'utf8'),
+    );
+    const inspectedFirst = claudeProvider.inspectRequest?.(threadFirst);
+    expect(inspectedFirst?.kind).toBe('user');
+    expect(inspectedFirst?.text).toContain('Read customers.csv');
+    expect(inspectedFirst?.hooks?.length).toBeGreaterThanOrEqual(4);
+
+    const threadDelta: unknown = JSON.parse(
+      readFileSync(join(fixtureRoot, 'thread-delta', 'request.json'), 'utf8'),
+    );
+    const inspectedDelta = claudeProvider.inspectRequest?.(threadDelta);
+    expect(inspectedDelta?.kind).toBe('tool_result');
+    expect(inspectedDelta?.toolResults?.[0]).toContain('This Bash command contains');
+    expect(inspectedDelta?.hooks).toHaveLength(1);
   });
 
   test('should return undefined when a Claude body has no inspectable messages', () => {
