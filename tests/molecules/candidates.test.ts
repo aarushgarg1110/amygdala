@@ -102,5 +102,25 @@ describe('structure candidates', () => {
     expect(() => candidatesIn(`${longest}C`)).toThrow(/longer than 4096 characters/);
   });
 
-  test.skip('should put star-stripped readings first for Markdown-starred SMILES and after for single-end R-groups');
+  test('should put star-stripped readings first for Markdown-starred SMILES and after for single-end R-groups', () => {
+    const [bold] = candidatesIn(`**${ASPIRIN}**`);
+    expect(bold?.[0]).toEqual({ start: 2, end: 2 + ASPIRIN.length, smiles: ASPIRIN });
+    expect(bold?.map((r) => r.smiles)).toContain(`**${ASPIRIN}**`);
+
+    const [italic] = candidatesIn(`*${ASPIRIN}*`);
+    expect(italic?.[0]).toEqual({ start: 1, end: 1 + ASPIRIN.length, smiles: ASPIRIN });
+
+    const [trailingBold] = candidatesIn(`${ASPIRIN}**`);
+    expect(trailingBold?.[0]).toEqual({ start: 0, end: ASPIRIN.length, smiles: ASPIRIN });
+
+    const [parenBold] = candidatesIn(`**(${ASPIRIN})**`);
+    expect(parenBold?.map((r) => r.smiles)).toContain(ASPIRIN);
+
+    const [singleEnd] = candidatesIn(`*${ASPIRIN}`);
+    expect(singleEnd?.[0]?.smiles).toBe(`*${ASPIRIN}`);
+    expect(singleEnd?.[1]).toEqual({ start: 1, end: 1 + ASPIRIN.length, smiles: ASPIRIN });
+
+    // Only stars yields no stripped core and still stays below MIN_HEAVY_ATOMS when short, or skips cleanly.
+    expect(readings('********')).toEqual([['********']]);
+  });
 });
