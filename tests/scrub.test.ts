@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, test } from 'vitest';
 import type { Detector } from '../src/engine/detector.ts';
 import { ownKeyEncodings } from '../src/engine/detectors/own-key.ts';
@@ -96,9 +96,28 @@ const OWN_KEY: Blocked[] = [
 const NOT_JSON: Blocked[] = [{ label: 'model request', body: 'not { json', reason: /not JSON/ }];
 const COMPRESSED: Blocked[] = [
   {
-    label: 'gzip',
+    label: 'brotli',
+    headers: { 'content-encoding': 'br' },
+    body: Buffer.from('not-gzip'),
+    reason: /compressed/,
+  },
+  {
+    label: 'chained gzip',
+    headers: { 'content-encoding': 'gzip, gzip' },
+    body: gzipSync(gzipSync(JSON.stringify(modelRequest(ID)))),
+    reason: /compressed/,
+  },
+  {
+    label: 'corrupt gzip',
     headers: { 'content-encoding': 'gzip' },
-    body: gzipSync(JSON.stringify(modelRequest(ID))),
+    body: Buffer.from('not valid gzip bytes'),
+    reason: /compressed/,
+  },
+  {
+    label: 'zip bomb exceeding maxBodyBytes',
+    headers: { 'content-encoding': 'gzip' },
+    body: gzipSync(Buffer.alloc(2048, 'a')),
+    options: { maxBodyBytes: 128 },
     reason: /compressed/,
   },
 ];
@@ -294,8 +313,61 @@ describe('createScrubber', () => {
     await expectBlocked(blocked);
   });
 
-  test.skip('should gunzip, tokenize, and re-gzip gzip/x-gzip model requests while failing closed on corrupt, oversize, or non-gzip encodings (#170)', () => {
-    // Implemented in the hardening commit.
+  test('should gunzip, tokenize, and re-gzip gzip/x-gzip model requests while failing closed on corrupt, oversize, or non-gzip encodings (#170)', async () => {
+    // 1. Gzip model request with protected ID -> tokenized and re-gzipped
+    const tok = await scrubbing();
+    const raw = gzipSync(JSON.stringify(modelRequest(ID)));
+    const { reply } = await call(tok.port, {
+      headers: { 'content-encoding': 'gzip' },
+      body: raw,
+    });
+    expect(reply.statusCode).toBe(200);
+    expect((await tok.decided())?.action).toBe('tokenized');
+    const seen = tok.up.seen[0];
+    expect(seen?.headers['content-encoding']).toBe('gzip');
+    const upstreamPlain = gunzipSync(seen?.body ?? Buffer.alloc(0)).toString('utf8');
+    expect(upstreamPlain).toContain(PLACEHOLDER);
+    expect(upstreamPlain).not.toContain(ID);
+
+    // 2. Clean x-gzip model request -> forwarded byte-for-byte
+    const fwd = await scrubbing();
+    const clean = gzipSync(JSON.stringify(modelRequest('nothing sensitive')));
+    const cleanRes = await call(fwd.port, {
+      headers: { 'content-encoding': 'x-gzip' },
+      body: clean,
+    });
+    expect(cleanRes.reply.statusCode).toBe(200);
+    expect((await fwd.decided())?.action).toBe('forwarded');
+    expect(fwd.up.seen[0]?.body.equals(clean)).toBe(true);
+
+    // 3. Empty gzip request -> forwarded cleanly
+    const empty = await scrubbing();
+    const emptyRes = await call(empty.port, {
+      headers: { 'content-encoding': 'gzip' },
+      body: Buffer.alloc(0),
+    });
+    expect(emptyRes.reply.statusCode).toBe(200);
+    expect((await empty.decided())?.action).toBe('forwarded');
+
+    // 4. Gzip non-model JSON containing protected value -> blocked
+    const leakScrub = await scrubbing();
+    const leak = await call(leakScrub.port, {
+      path: '/api/event_logging/v2/batch',
+      headers: { 'content-encoding': 'gzip' },
+      body: gzipSync(JSON.stringify({ event: ID })),
+    });
+    expect(leak.reply.statusCode).toBe(400);
+    expect((await leakScrub.decided())?.reason).toMatch(/outside a model request/);
+
+    // 5. Gzip non-JSON payload (e.g. binary protobuf) -> blocked as not JSON
+    const binScrub = await scrubbing();
+    const binary = await call(binScrub.port, {
+      path: '/log',
+      headers: { 'content-encoding': 'gzip' },
+      body: gzipSync(Buffer.from([0x08, 0x96, 0x01])),
+    });
+    expect(binary.reply.statusCode).toBe(400);
+    expect((await binScrub.decided())?.reason).toMatch(/not JSON/);
   });
 
   test.each(COLLISIONS)('should block a placeholder or key collision: $label', async (blocked) => {

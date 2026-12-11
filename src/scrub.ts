@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import type { Detector } from './engine/detector.ts';
 import { createOwnKeyDetector, OWN_KEY_DETECTOR } from './engine/detectors/own-key.ts';
 import { KeyCollisionError, RequestTokenizer } from './engine/request.ts';
@@ -152,6 +153,7 @@ function block(response: http.ServerResponse, reason: string, close: boolean) {
 interface Scanning {
   readonly request: http.IncomingMessage;
   readonly bytes: Buffer;
+  readonly limit: number;
   readonly model: boolean;
   readonly url: string;
   readonly hits: Hits;
@@ -161,9 +163,15 @@ interface Scanning {
   readonly sessionNote?: string;
 }
 
+const isGzipEncoding = (encoding: string): boolean => {
+  const normalized = encoding.trim().toLowerCase();
+  return normalized === 'gzip' || normalized === 'x-gzip';
+};
+
 function judge({
   request,
   bytes,
+  limit,
   model,
   url,
   hits,
@@ -179,10 +187,23 @@ function judge({
   if (Object.keys(outside).length > 0) {
     return blocked(`a protected value in the URL or headers (${counts(outside)})`, false);
   }
-  if (request.headers['content-encoding'] !== undefined) {
-    return blocked('a compressed body cannot be scanned', false);
+  const encoding = request.headers['content-encoding'];
+  let gzipped = false;
+  let plainBytes = bytes;
+  if (encoding !== undefined) {
+    if (!isGzipEncoding(encoding)) {
+      return blocked('a compressed body cannot be scanned', false);
+    }
+    gzipped = true;
+    if (bytes.length > 0) {
+      try {
+        plainBytes = gunzipSync(bytes, { maxOutputLength: limit });
+      } catch {
+        return blocked('a compressed body cannot be scanned', false);
+      }
+    }
   }
-  if (bytes.length === 0) {
+  if (plainBytes.length === 0) {
     return {
       action: 'forwarded',
       reason: undefined,
@@ -194,7 +215,7 @@ function judge({
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(bytes.toString('utf8'));
+    parsed = JSON.parse(plainBytes.toString('utf8'));
   } catch {
     return blocked('the body is not JSON', false);
   }
@@ -213,7 +234,12 @@ function judge({
     model && sessionNote !== undefined && injectNote !== undefined
       ? injectNote(result.body, sessionNote)
       : result.body;
-  const send = found || outBody !== result.body ? Buffer.from(JSON.stringify(outBody)) : bytes;
+  const changed = found || outBody !== result.body;
+  const send = changed
+    ? gzipped
+      ? gzipSync(Buffer.from(JSON.stringify(outBody)))
+      : Buffer.from(JSON.stringify(outBody))
+    : bytes;
   return {
     action: found ? 'tokenized' : 'forwarded',
     reason: undefined,
@@ -276,6 +302,7 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
           ? judge({
               request,
               bytes: body.bytes,
+              limit,
               model,
               url,
               hits,

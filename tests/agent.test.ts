@@ -243,14 +243,38 @@ describe('start and stop', () => {
   test('should report a failed bootstrap and remove the plist', async () => {
     const folder = await dataFolder();
     const launchd = fakeLaunchd(folder, { bootstrap: 5 });
-    await expect(start(folder.dir, agentDeps(folder, launchd))).rejects.toThrow(
-      'launchctl bootstrap failed (exit 5): Bootstrap failed: 5: Input/output error',
+    await expect(start(folder.dir, agentDeps(folder, launchd, fast))).rejects.toThrow(
+      'launchctl bootstrap failed (exit 5): Bootstrap failed: 5: Input/output error (run `amygdala start` from an interactive terminal if this persists)',
     );
     expect(existsSync(plistPath(homeOf(folder), agentLabel(folder.dir)))).toBe(false);
+    expect(launchd.calls.filter((call) => call.includes(' bootstrap '))).toHaveLength(4);
   });
 
-  test.skip('should retry transient launchctl bootstrap exit 5 and not retry non-5 exits (#169)', () => {
-    // Implemented in the hardening commit.
+  test('should retry transient launchctl bootstrap exit 5 and not retry non-5 exits (#169)', async () => {
+    const folder = await dataFolder();
+    let attempts = 0;
+    const base = fakeLaunchd(folder, 'serve');
+    const transient: Launchd = {
+      ...base,
+      run: (command, args) => {
+        if (args[0] === 'bootstrap' && attempts < 2) {
+          attempts += 1;
+          base.calls.push(`${command} ${args.join(' ')}`);
+          return { status: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' };
+        }
+        return base.run(command, args);
+      },
+    };
+    const lines = await start(folder.dir, agentDeps(folder, transient, fast));
+    expect(lines[0]).toMatch(/^started /);
+    expect(transient.calls.filter((call) => call.includes(' bootstrap '))).toHaveLength(3);
+
+    const failFolder = await dataFolder();
+    const nonFive = fakeLaunchd(failFolder, { bootstrap: 3 });
+    await expect(start(failFolder.dir, agentDeps(failFolder, nonFive, fast))).rejects.toThrow(
+      'launchctl bootstrap failed (exit 3): Bootstrap failed: 5: Input/output error',
+    );
+    expect(nonFive.calls.filter((call) => call.includes(' bootstrap '))).toHaveLength(1);
   });
 
   test('should stop and uninstall, and say when nothing is installed', async () => {
