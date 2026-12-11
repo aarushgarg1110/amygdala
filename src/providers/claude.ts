@@ -99,18 +99,32 @@ function classifyClaudeInternal(
   return undefined;
 }
 
+function trailingUserBlocks(messages: readonly unknown[]): readonly unknown[] {
+  const trailing: Record<string, unknown>[] = [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (!isRecord(msg)) break;
+    if (trailing.length > 0 && msg.role !== 'user') break;
+    trailing.push(msg);
+    if (msg.role !== 'user') break;
+  }
+  trailing.reverse();
+  const blocks: unknown[] = [];
+  for (const msg of trailing) {
+    if (typeof msg.content === 'string') blocks.push({ type: 'text', text: msg.content });
+    else if (Array.isArray(msg.content)) {
+      const items: unknown[] = msg.content;
+      blocks.push(...items);
+    }
+  }
+  return blocks;
+}
+
 function inspectClaudeRequest(body: unknown): WatchRequest | undefined {
   if (!isRecord(body) || !Array.isArray(body.messages) || body.messages.length === 0) {
     return undefined;
   }
-  const last: unknown = body.messages.at(-1);
-  if (!isRecord(last)) return undefined;
-  const blocks: readonly unknown[] =
-    typeof last.content === 'string'
-      ? [{ type: 'text', text: last.content }]
-      : Array.isArray(last.content)
-        ? last.content
-        : [];
+  const blocks = trailingUserBlocks(body.messages);
   if (blocks.length === 0) return undefined;
 
   const texts: string[] = [];

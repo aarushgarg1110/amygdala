@@ -61,10 +61,33 @@ describe('watch providers', () => {
     const textOnly = claudeProvider.inspectRequest?.({
       messages: [
         { role: 'user', content: 'older' },
+        { role: 'assistant', content: 'reply' },
         { role: 'user', content: 'Check CUST_a2b3c4d5e6f7' },
       ],
     });
     expect(textOnly).toEqual({ kind: 'user', text: 'Check CUST_a2b3c4d5e6f7' });
+
+    const consecutiveUsers = claudeProvider.inspectRequest?.({
+      tools: [{ name: 'Bash' }],
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash' }] },
+        { role: 'user', content: [{ type: 'tool_result', content: 'CUST_a2b3c4d5e6f7' }] },
+        {
+          role: 'user',
+          content: [{ type: 'text', text: '<total_tokens>100 left</total_tokens>' }],
+        },
+      ],
+    });
+    expect(consecutiveUsers).toEqual({
+      kind: 'tool_result',
+      toolResults: ['CUST_a2b3c4d5e6f7'],
+      hooks: ['100 left'],
+    });
+    expect(
+      claudeProvider.inspectRequest?.({
+        messages: [{ role: 'assistant', content: 'prefill' }],
+      }),
+    ).toEqual({ kind: 'user', text: 'prefill' });
 
     const rich = claudeProvider.inspectRequest?.({
       messages: [
