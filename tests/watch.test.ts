@@ -544,4 +544,20 @@ describe('watch formatter', () => {
       parseWatchEvent(JSON.stringify({ type: 'in-delta', id: 1, provider: 'agy', delta: 'bad' })),
     ).toBeUndefined();
   });
+
+  test.skip('should classify Claude user turns, system-reminder hooks, tool results, and internal helper calls without stripping content', () => {
+    // Implemented in the watch UX commit (#157).
+  });
+
+  test.skip('should classify agy user turns, SYSTEM_MESSAGE hooks, functionResponse tool results, and internal requestType calls without stripping content', () => {
+    // Implemented in the watch UX commit (#157).
+  });
+
+  test.skip('should render turn dividers, highlighted YOU and provider badges, purple tool results, thin calling-tool rails, and blue internal calls', () => {
+    // Implemented in the watch UX commit (#157).
+  });
+
+  test.skip('should buffer concurrent inbound replies per request id so interleaved network or internal events never tear output', () => {
+    // Implemented in the watch UX commit (#157).
+  });
 });
