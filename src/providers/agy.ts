@@ -5,7 +5,8 @@ import type { TokenMap } from '../engine/token-map.ts';
 import { restoreText } from '../engine/tokenize.ts';
 import type { TrustOptions } from '../engine/trust.ts';
 import type { ChunkRestorer } from '../reply.ts';
-import type { MediaKind, Provider } from './types.ts';
+import { extractTags } from './tags.ts';
+import type { ChunkObserver, MediaKind, Provider, WatchDelta, WatchRequest } from './types.ts';
 
 /** Antigravity CLI (`agy`) hosts decrypted and scanned by default (#158). */
 export const AGY_INTERCEPT_HOSTS: readonly string[] = [
@@ -246,6 +247,115 @@ function createAgyStreamRestorer(map: TokenMap, options?: TrustOptions): ChunkRe
   };
 }
 
+const AGY_HOOK_TAGS = ['SYSTEM_MESSAGE', 'ADDITIONAL_METADATA', 'USER_SETTINGS_CHANGE'] as const;
+const AGY_USER_TAGS = ['USER_REQUEST'] as const;
+
+function inspectAgyRequest(body: unknown): WatchRequest | undefined {
+  if (!isRecord(body)) return undefined;
+  const req = isRecord(body.request) ? body.request : body;
+  if (!Array.isArray(req.contents) || req.contents.length === 0) return undefined;
+  const last: unknown = req.contents.at(-1);
+  if (!isRecord(last) || !Array.isArray(last.parts)) return undefined;
+
+  const texts: string[] = [];
+  const hooks: string[] = [];
+  const toolResults: string[] = [];
+  for (const part of last.parts) {
+    if (!isRecord(part) || part.thought === true) continue;
+    if (typeof part.text === 'string') {
+      const { extracted: hookParts, rest: afterHooks } = extractTags(part.text, AGY_HOOK_TAGS);
+      hooks.push(...hookParts);
+      const { extracted: userParts, rest } = extractTags(afterHooks, AGY_USER_TAGS);
+      texts.push(...userParts);
+      if (rest.length > 0) texts.push(rest);
+    } else if (isRecord(part.functionResponse) && typeof part.functionResponse.name === 'string') {
+      const res = part.functionResponse.response;
+      const text = typeof res === 'string' ? res : JSON.stringify(res);
+      toolResults.push(`${part.functionResponse.name}: ${text}`);
+    } else if (isRecord(part.functionCall) && typeof part.functionCall.name === 'string') {
+      texts.push(`tool_use ${part.functionCall.name}`);
+    } else {
+      const inline = isRecord(part.inlineData) ? agyMediaKind(part.inlineData) : agyMediaKind(part);
+      texts.push(inline === undefined ? '[part]' : `[${inline}]`);
+    }
+  }
+
+  const joined = texts.join('\n');
+  const hookFields = hooks.length > 0 ? { hooks } : {};
+  if (typeof body.requestType === 'string' && SKIP_NOTE_TYPES.has(body.requestType)) {
+    return {
+      kind: 'internal',
+      label: body.requestType,
+      ...(joined.length > 0 ? { text: joined } : {}),
+      ...hookFields,
+    };
+  }
+  if (toolResults.length > 0 && texts.length === 0) {
+    return { kind: 'tool_result', toolResults, ...hookFields };
+  }
+  if (texts.length === 0 && hooks.length === 0 && toolResults.length === 0) return undefined;
+  return {
+    kind: 'user',
+    ...(joined.length > 0 ? { text: joined } : {}),
+    ...hookFields,
+    ...(toolResults.length > 0 ? { toolResults } : {}),
+  };
+}
+
+function observeAgyPayload(data: unknown, emit: (delta: WatchDelta) => void): void {
+  if (!isRecord(data)) return;
+  const envelope = isRecord(data.response) ? data.response : data;
+  if (!Array.isArray(envelope.candidates)) return;
+  for (const candidate of envelope.candidates) {
+    if (
+      !isRecord(candidate) ||
+      !isRecord(candidate.content) ||
+      !Array.isArray(candidate.content.parts)
+    ) {
+      continue;
+    }
+    for (const part of candidate.content.parts) {
+      if (!isRecord(part)) continue;
+      if (part.thought === true) {
+        emit({ kind: 'thinking' });
+      } else if (typeof part.text === 'string' && part.text.length > 0) {
+        emit({ kind: 'text', text: part.text });
+      } else if (isRecord(part.functionCall) && typeof part.functionCall.name === 'string') {
+        emit({ kind: 'tool_start', name: part.functionCall.name });
+        if (part.functionCall.args !== undefined) {
+          emit({ kind: 'tool_args', text: JSON.stringify(part.functionCall.args) });
+        }
+      }
+    }
+  }
+}
+
+function createAgyStreamObserver(emit: (delta: WatchDelta) => void): ChunkObserver {
+  const decoder = new StringDecoder('utf8');
+  const parser = new StreamParser();
+  const forward = (events: ReturnType<StreamParser['push']>) => {
+    for (const event of events) observeAgyPayload(event.data, emit);
+  };
+  return {
+    push: (chunk) => {
+      forward(parser.push(decoder.write(chunk)));
+    },
+    end: () => {
+      forward([...parser.push(decoder.end()), ...parser.end()]);
+    },
+  };
+}
+
+function observeAgyWholeReply(body: string, emit: (delta: WatchDelta) => void): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return;
+  }
+  observeAgyPayload(parsed, emit);
+}
+
 export const agyProvider: Provider = {
   id: 'agy',
   displayName: 'Antigravity CLI',
@@ -265,4 +375,7 @@ export const agyProvider: Provider = {
   injectNote: injectAgyNote,
   createStreamRestorer: createAgyStreamRestorer,
   restoreWholeReply: restoreAgyReply,
+  inspectRequest: inspectAgyRequest,
+  createStreamObserver: createAgyStreamObserver,
+  observeWholeReply: observeAgyWholeReply,
 };

@@ -28,6 +28,7 @@ import { LISTEN_HOST, startProxy, type Proxy } from './proxy.ts';
 import { createScrubber, type Decision } from './scrub.ts';
 import { NOT_BUILT } from './touchid.ts';
 import { tunnelRecorder } from './vendors.ts';
+import { createWatchHub } from './watch.ts';
 
 export { CONTROL_SOCKET } from './control.ts';
 // Owner only: the socket will carry what `watch` shows, which is the user's whole conversation.
@@ -221,7 +222,10 @@ const auditEntry = (decision: Decision, at: Date) => ({
   ...(decision.reason === undefined ? {} : { reason: decision.reason }),
 });
 
-type DenylistRequest = Exclude<ControlRequest, { op: 'status' } | { op: 'secrets-reload' }>;
+type DenylistRequest = Exclude<
+  ControlRequest,
+  { op: 'status' } | { op: 'secrets-reload' } | { op: 'watch' }
+>;
 type DenylistChange = (request: DenylistRequest) => object;
 
 /**
@@ -292,13 +296,12 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   };
   const hits: Record<string, number> = {};
   const tunnels = tunnelRecorder(record, deps.log, now);
+  const watchHub = createWatchHub();
   // Filled in once the proxy is up; until then the socket answers NOT_YET.
   const live: {
     running?: { status: () => Status; change: DenylistChange; reload: () => object };
   } = {};
-  const answer = (line: string): string => {
-    const request = parseRequest(line);
-    if ('error' in request) return JSON.stringify(request);
+  const answer = (request: Exclude<ControlRequest, { op: 'watch' }>): string => {
     if (live.running === undefined) return NOT_YET;
     const { status, change, reload } = live.running;
     if (request.op === 'status') return JSON.stringify(status());
@@ -310,8 +313,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
     clients.add(client);
     client.on('close', () => clients.delete(client));
     client.on('error', () => client.destroy());
-    // One request per connection: its first line, answered once. Only each new chunk is searched
-    // for the line break, so a large request costs linear time, not quadratic.
+    // One request per connection: its first line, answered once (except `watch`, which stays open).
     const chunks: Buffer[] = [];
     let size = 0;
     const onData = (chunk: Buffer) => {
@@ -321,11 +323,26 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
       if (size <= MAX_CONTROL_BYTES) chunks.push(line);
       if (end < 0 && size <= MAX_CONTROL_BYTES) return;
       client.off('data', onData);
-      client.end(
-        size > MAX_CONTROL_BYTES
-          ? JSON.stringify(refusal(`a request over ${String(MAX_CONTROL_BYTES)} bytes`))
-          : answer(Buffer.concat(chunks).toString('utf8')),
-      );
+      if (size > MAX_CONTROL_BYTES) {
+        client.end(JSON.stringify(refusal(`a request over ${String(MAX_CONTROL_BYTES)} bytes`)));
+        return;
+      }
+      const request = parseRequest(Buffer.concat(chunks).toString('utf8'));
+      if ('error' in request) {
+        client.end(JSON.stringify(request));
+        return;
+      }
+      if (request.op === 'watch') {
+        if (live.running === undefined) {
+          client.end(NOT_YET);
+          return;
+        }
+        const { port: livePort, pid } = live.running.status();
+        client.write(`${JSON.stringify({ ok: true, watching: true, port: livePort, pid })}\n`);
+        watchHub.add(client);
+        return;
+      }
+      client.end(answer(request));
     };
     client.on('data', onData);
   });
@@ -402,6 +419,8 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
       trust: config.trust,
       sessionNote: sessionNote(config),
       forward: deps.forward ?? forwarder(),
+      watch: watchHub,
+      now,
       report: (decision) => {
         const at = now();
         record(auditEntry(decision, at));
@@ -457,6 +476,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
       } catch {
         // Already said on stderr; a stop must still complete.
       }
+      watchHub.closeAll();
       await release(control, clients, socket);
     },
   };

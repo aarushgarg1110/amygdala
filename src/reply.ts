@@ -5,7 +5,15 @@ import { StreamParser, type StreamEvent } from './engine/stream.ts';
 import type { TokenMap } from './engine/token-map.ts';
 import type { TrustOptions } from './engine/trust.ts';
 import { passThrough, withoutHopByHop, type Relay } from './intercept.ts';
-import type { ReplyRestorer } from './providers/types.ts';
+import type { ReplyRestorer, WatchDelta } from './providers/types.ts';
+
+/** Pre-restore reply observation hooks used by `amygdala watch` when watchers are connected (#157). */
+export interface ReplyObserver {
+  readonly isActive: () => boolean;
+  readonly onStart: () => void;
+  readonly onDelta: (delta: WatchDelta) => void;
+  readonly onEnd: () => void;
+}
 
 const DEFAULT_RESTORER: ReplyRestorer = {
   createStreamRestorer: restoringChunks,
@@ -21,6 +29,7 @@ export function restoringRelay(
   map: TokenMap,
   trust?: TrustOptions,
   restorer: ReplyRestorer = DEFAULT_RESTORER,
+  observe?: ReplyObserver,
 ): Relay {
   return (reply, response) => {
     if (reply.headers['content-encoding'] !== undefined) {
@@ -30,9 +39,11 @@ export function restoringRelay(
       return;
     }
     const type = String(reply.headers['content-type']);
-    if (type.startsWith('text/event-stream')) streamed(map, trust, restorer)(reply, response);
-    else if (type.startsWith('application/json')) whole(map, trust, restorer)(reply, response);
-    else passThrough(reply, response);
+    if (type.startsWith('text/event-stream')) {
+      streamed(map, trust, restorer, observe)(reply, response);
+    } else if (type.startsWith('application/json')) {
+      whole(map, trust, restorer, observe)(reply, response);
+    } else passThrough(reply, response);
   };
 }
 
@@ -56,31 +67,63 @@ export function restoringChunks(map: TokenMap, trust?: TrustOptions): ChunkResto
 }
 
 const streamed =
-  (map: TokenMap, trust: TrustOptions | undefined, restorer: ReplyRestorer): Relay =>
+  (
+    map: TokenMap,
+    trust: TrustOptions | undefined,
+    restorer: ReplyRestorer,
+    observe: ReplyObserver | undefined,
+  ): Relay =>
   (reply, response) => {
     const headers = withoutHopByHop(reply.headers);
     // Restored text changes the length, so the stream goes out chunked.
     delete headers['content-length'];
     response.writeHead(reply.statusCode, headers);
     const chunks = restorer.createStreamRestorer(map, trust);
+    // Observe raw upstream bytes before restoration, and only when someone is watching (#157).
+    const observer =
+      observe?.isActive() && restorer.createStreamObserver !== undefined
+        ? (observe.onStart(), restorer.createStreamObserver(observe.onDelta))
+        : undefined;
+    let observerEnded = false;
+    const endObserver = () => {
+      if (observer === undefined || observerEnded) return;
+      observerEnded = true;
+      observer.end();
+      observe?.onEnd();
+    };
     const restore = new Transform({
       transform(chunk: Buffer, encoding, done) {
+        observer?.push(chunk);
         done(null, chunks.push(chunk));
       },
       flush(done) {
+        endObserver();
         done(null, chunks.end());
       },
     });
-    pipeline(reply, restore, response, () => undefined);
+    pipeline(reply, restore, response, () => {
+      endObserver();
+    });
   };
 
 const whole =
-  (map: TokenMap, trust: TrustOptions | undefined, restorer: ReplyRestorer): Relay =>
+  (
+    map: TokenMap,
+    trust: TrustOptions | undefined,
+    restorer: ReplyRestorer,
+    observe: ReplyObserver | undefined,
+  ): Relay =>
   (reply, response) => {
     const chunks: Buffer[] = [];
     reply.on('data', (chunk: Buffer) => chunks.push(chunk));
     reply.on('end', () => {
-      const body = restorer.restoreWholeReply(Buffer.concat(chunks).toString('utf8'), map, trust);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (observe?.isActive() && restorer.observeWholeReply !== undefined) {
+        observe.onStart();
+        restorer.observeWholeReply(raw, observe.onDelta);
+        observe.onEnd();
+      }
+      const body = restorer.restoreWholeReply(raw, map, trust);
       response.writeHead(reply.statusCode, {
         ...withoutHopByHop(reply.headers),
         'content-length': Buffer.byteLength(body),

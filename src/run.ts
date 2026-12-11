@@ -18,11 +18,13 @@ import { SmilesError } from './molecules/prepare.ts';
 import type { RDKitModule } from './molecules/rdkit.ts';
 import { FORMATS, formatOf, InputError, type Format } from './molecules/rows.ts';
 import { sessionNote } from './note.ts';
+import { PROVIDERS, providerById } from './providers/registry.ts';
 import { runProcess } from './process.ts';
 import { refusingFunction, SHELLS, setupLine, shellFunction } from './shell.ts';
 import { queryStatus, serve, ServeError, type Running, type Status } from './serve.ts';
 import { TouchIdError, touchIdOps } from './touchid.ts';
 import { TOUCHID_FILE, TouchIdStore } from './touchid-store.ts';
+import { watchStream } from './watch.ts';
 
 /** What a command prints and the code it exits with; the entry point does the writing. */
 export interface Outcome {
@@ -64,6 +66,10 @@ export interface MainDeps extends Deps {
   readonly readStdin: () => Promise<string>;
   readonly loadRDKit?: () => Promise<RDKitModule>;
   readonly now?: () => Date;
+  /** Streaming stdout sink for `watch`; defaults to process.stdout.write. */
+  readonly stdoutWrite?: (text: string) => void;
+  /** Whether stdout is an interactive TTY (controls default ANSI color in `watch`). */
+  readonly isTTY?: boolean;
 }
 
 /** serve's lines go to stderr as they happen. */
@@ -130,6 +136,8 @@ Commands:
   start      Turn the proxy on now and at every login (a macOS LaunchAgent)
   stop       Turn it off now and at login
   status     Say whether the proxy is running, and what it has seen
+  watch      Stream live scrubbed outbound requests and pre-restore replies from the running proxy
+             [--provider claude|agy] [--model-only] [--all] [--no-color]
   serve      Run the proxy in this terminal until Ctrl-C (start runs this for you)
   shell-init Print the claude and agy functions for zsh or bash; add this line to ~/.zshrc:
              ${setupLine('zsh')}
@@ -201,6 +209,7 @@ export async function main(
   const [command, ...rest] = args;
   if (command === 'serve') return runServe(rest, deps);
   if (command === 'status') return runStatus(rest, deps);
+  if (command === 'watch') return runWatch(rest, deps);
   if (command === 'start') return runStart(rest, deps);
   if (command === 'stop') return runStop(rest, deps);
   if (command === 'shell-init') return runShellInit(rest, deps);
@@ -303,6 +312,61 @@ async function runStatus(options: readonly string[], deps: MainDeps): Promise<Ou
     };
   }
   return { exitCode: 0, stdout: formatStatus(status), stderr: '' };
+}
+
+async function runWatch(options: readonly string[], deps: MainDeps): Promise<Outcome> {
+  let provider: string | undefined;
+  let modelOnly = false;
+  let noColor = false;
+  for (let i = 0; i < options.length; i += 1) {
+    const arg = options[i] ?? '';
+    if (arg === '--model-only') {
+      modelOnly = true;
+    } else if (arg === '--all') {
+      modelOnly = false;
+    } else if (arg === '--no-color') {
+      noColor = true;
+    } else if (arg === '--provider' || arg.startsWith('--provider=')) {
+      const value = arg === '--provider' ? options[++i] : arg.slice('--provider='.length);
+      if (value === undefined || providerById(value) === undefined) {
+        const known = PROVIDERS.map((p) => p.id).join(', ');
+        return {
+          exitCode: EXIT_USAGE,
+          stdout: '',
+          stderr: `amygdala watch: unknown provider "${value ?? ''}" (expected one of: ${known})\n`,
+        };
+      }
+      provider = value;
+    } else {
+      return unknownOption('watch', arg);
+    }
+  }
+  const color = !noColor && deps.env.NO_COLOR === undefined && (deps.isTTY ?? process.stdout.isTTY);
+  const write =
+    deps.stdoutWrite ??
+    ((chunk: string) => {
+      process.stdout.write(chunk);
+    });
+  const outcome = await watchStream(dataDir(deps.env), {
+    ...(provider === undefined ? {} : { provider }),
+    modelOnly,
+    color,
+    write,
+    onSignals: deps.onSignals,
+  });
+  if (outcome.ok) return { exitCode: 0, stdout: '', stderr: '' };
+  if (outcome.kind === 'not-running') {
+    return {
+      exitCode: EXIT_NOT_RUNNING,
+      stdout: '',
+      stderr: 'amygdala: not running: amygdala start\n',
+    };
+  }
+  return {
+    exitCode: EXIT_FAILURE,
+    stdout: '',
+    stderr: `amygdala watch: ${outcome.message}\n`,
+  };
 }
 
 const agentDeps = (deps: MainDeps): AgentDeps => ({
