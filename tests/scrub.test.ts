@@ -294,6 +294,10 @@ describe('createScrubber', () => {
     await expectBlocked(blocked);
   });
 
+  test.skip('should gunzip, tokenize, and re-gzip gzip/x-gzip model requests while failing closed on corrupt, oversize, or non-gzip encodings (#170)', () => {
+    // Implemented in the hardening commit.
+  });
+
   test.each(COLLISIONS)('should block a placeholder or key collision: $label', async (blocked) => {
     await expectBlocked(blocked);
   });

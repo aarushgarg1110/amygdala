@@ -74,4 +74,8 @@ describe('default intercept hosts and help (#150)', () => {
     );
     expect(help).not.toMatch(/pre-alpha|nothing works/i);
   });
+
+  test.skip('includes platform.claude.com in default intercept hosts (#168)', () => {
+    // Implemented in the hardening commit.
+  });
 });

@@ -249,6 +249,10 @@ describe('start and stop', () => {
     expect(existsSync(plistPath(homeOf(folder), agentLabel(folder.dir)))).toBe(false);
   });
 
+  test.skip('should retry transient launchctl bootstrap exit 5 and not retry non-5 exits (#169)', () => {
+    // Implemented in the hardening commit.
+  });
+
   test('should stop and uninstall, and say when nothing is installed', async () => {
     // Assemble
     const folder = await dataFolder();
