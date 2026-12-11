@@ -1,5 +1,6 @@
 import type { Detector } from '../engine/detector.ts';
 import { checkKey, denylistDigest, readDenylist, type Denylist } from './denylist.ts';
+import { createInchiDetector, createInchiKeyDetector } from './inchi.ts';
 import { createMolecules, type Molecules } from './molecules.ts';
 import { loadRDKit, MoleculesMissingError, type RDKitModule } from './rdkit.ts';
 import { createSmilesDetector, type SmilesConfig, type SmilesMode } from './smiles.ts';
@@ -19,6 +20,8 @@ export interface PreparedSmiles {
   entries(): number;
   /** Throws if a list was made with another key. */
   detector(key: Uint8Array): Detector;
+  /** SMILES plus companion InChIKey and InChI detectors sharing the same denylist (#165). */
+  detectors(key: Uint8Array): readonly Detector[];
   /**
    * Reads the lists again, checks them against `key` and swaps them in at once, so a running
    * proxy uses a changed list on its next request (#106). Returns the digests now listed; on a
@@ -62,20 +65,25 @@ export async function prepareSmiles(
   if (config.mode === 'denylist' && denylist.digests.size === 0) {
     throw new SmilesError('no structures on the denylist: amygdala denylist add <file>');
   }
+  const makeDetectors = (key: Uint8Array): readonly [Detector, Detector, Detector] => {
+    checkKey(denylist, key);
+    const shared = {
+      name: config.name,
+      mode: config.mode,
+      listed: (block: string) => denylist.digests.has(denylistDigest(key, block)),
+      revision: () => revision,
+    };
+    return [
+      createSmilesDetector({ ...shared, prefix: config.prefix, molecules }),
+      createInchiKeyDetector(shared),
+      createInchiDetector({ ...shared, molecules }),
+    ];
+  };
   return {
     mode: config.mode,
     entries: () => denylist.digests.size,
-    detector: (key) => {
-      checkKey(denylist, key);
-      return createSmilesDetector({
-        name: config.name,
-        prefix: config.prefix,
-        mode: config.mode,
-        molecules,
-        listed: (block) => denylist.digests.has(denylistDigest(key, block)),
-        revision: () => revision,
-      });
-    },
+    detector: (key) => makeDetectors(key)[0],
+    detectors: makeDetectors,
     reload: (key) => {
       const next = read();
       checkKey(next, key);

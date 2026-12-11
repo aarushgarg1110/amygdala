@@ -65,8 +65,9 @@ export function createSmilesDetector(options: SmilesOptions): Detector {
             covered = end;
             break;
           }
-          // A wildcard reading has no InChIKey in denylist mode; keep trying star-stripped readings.
-          if (!reading.smiles.includes('*')) break;
+          // In all mode, the first parseable reading decides; in denylist mode, keep trying
+          // stripped readings (e.g. SMILES=..., **...**) in case a glued prefix/suffix hid a listed key.
+          if (options.mode === 'all') break;
         }
       }
       return spans;

@@ -352,7 +352,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
     }
     const detectors = [
       ...config.detectors,
-      ...(smiles === undefined ? [] : [smiles.detector(key)]),
+      ...(smiles === undefined ? [] : smiles.detectors(key)),
       ...(config.secret === undefined || secrets === undefined
         ? []
         : [

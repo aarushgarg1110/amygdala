@@ -1,5 +1,6 @@
 import type { Config } from './config.ts';
 import { TOKEN_CHARS, VALUE_CHARS } from './engine/placeholder.ts';
+import { INCHI_PREFIX, INCHIKEY_PREFIX } from './molecules/inchi.ts';
 
 // What the model needs to use a placeholder as it would the value, without hunting for it (12-08)
 // or hiding it from the person, who sees real values in replies (#148).
@@ -23,7 +24,11 @@ export function sessionNote(config: Pick<Config, 'detectors' | 'smiles' | 'secre
     ...config.detectors.map((detector) => `- ${detector.prefix}_ ${shape}: an identifier`),
     ...(config.smiles === undefined
       ? []
-      : [`- ${config.smiles.prefix}_ ${shape}: a chemical structure (SMILES)`]),
+      : [
+          `- ${config.smiles.prefix}_ ${shape}: a chemical structure (SMILES)`,
+          `- ${INCHIKEY_PREFIX}_ ${shape}: a chemical structure identifier (InChIKey)`,
+          `- ${INCHI_PREFIX}_ ${shape}: a chemical structure (InChI)`,
+        ]),
     ...(config.secret === undefined
       ? []
       : [`- ${config.secret.prefix}_ ${shape}: a password or other secret`]),
