@@ -461,3 +461,10 @@ describe('smiles detector with exact spellings', () => {
     expect(found[1]).toBe(found[2]);
   });
 });
+
+describe('smiles detector with Markdown emphasis stars', () => {
+  test.skip('should protect listed SMILES wrapped in **, *, ***, or single-sided ** and * in denylist mode with the same placeholder as plain');
+  test.skip('should preserve Markdown stars and use the same placeholder as plain in all mode');
+  test.skip('should leave unlisted starred SMILES untouched in denylist mode and preserve single-end and internal wildcard R-groups in all mode');
+  test.skip('should produce zero false positives on ordinary Markdown bold and italic prose');
+});

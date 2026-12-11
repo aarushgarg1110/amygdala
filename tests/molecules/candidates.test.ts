@@ -101,4 +101,6 @@ describe('structure candidates', () => {
     expect(() => candidatesIn(`${longest}C`)).toThrow(MoleculeError);
     expect(() => candidatesIn(`${longest}C`)).toThrow(/longer than 4096 characters/);
   });
+
+  test.skip('should put star-stripped readings first for Markdown-starred SMILES and after for single-end R-groups');
 });
