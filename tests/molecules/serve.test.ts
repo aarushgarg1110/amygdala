@@ -212,6 +212,8 @@ describe('serve with a smiles detector', () => {
     expect(status?.detectors).toEqual([
       'pattern:customer-id',
       'smiles:structure',
+      'inchikey:structure',
+      'inchi:structure',
       'builtin:own-key',
     ]);
     expect(status && formatStatus(status)).toContain('\nmolecules denylist mode: 2 listed\n');

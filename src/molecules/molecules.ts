@@ -23,6 +23,8 @@ export interface ReadOptions {
 export interface Molecules {
   /** The molecule `smiles` describes, or undefined when RDKit can't read it. */
   read(smiles: string, options?: ReadOptions): Molecule | undefined;
+  /** The InChIKey first block of an InChI string, or undefined when RDKit gives none. */
+  keyOfInchi(inchi: string): string | undefined;
 }
 
 /** RDKit failed on a piece of text. The message never holds the text, which may be confidential. */
@@ -98,6 +100,17 @@ export function createMolecules(rdkit: RDKitModule): Molecules {
       } catch (error) {
         if (error instanceof MoleculeError) throw error;
         // RDKit's own error can quote the text, so neither its message nor the error is kept.
+        throw new MoleculeError();
+      }
+    },
+    keyOfInchi(inchi) {
+      try {
+        const key = rdkit.get_inchikey_for_inchi(inchi);
+        if (key === '') return undefined;
+        if (!INCHIKEY.test(key)) throw new MoleculeError();
+        return key.slice(0, KEY_CHARS);
+      } catch (error) {
+        if (error instanceof MoleculeError) throw error;
         throw new MoleculeError();
       }
     },
