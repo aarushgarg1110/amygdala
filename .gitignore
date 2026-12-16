@@ -3,6 +3,7 @@ dist/
 coverage/
 reports/
 touchid/amygdala-touchid
+vision/amygdala-vision
 .stryker-tmp/
 *.log
 .DS_Store

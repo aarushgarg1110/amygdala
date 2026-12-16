@@ -4,6 +4,7 @@ import { isRecord, StreamParser } from '../engine/stream.ts';
 import type { TokenMap } from '../engine/token-map.ts';
 import { restoreText } from '../engine/tokenize.ts';
 import type { TrustOptions } from '../engine/trust.ts';
+import type { MediaHandler } from '../media.ts';
 import type { ChunkRestorer } from '../reply.ts';
 import { extractTags } from './tags.ts';
 import type { ChunkObserver, MediaKind, Provider, WatchDelta, WatchRequest } from './types.ts';
@@ -62,6 +63,220 @@ function agyMediaKind(record: Readonly<Record<string, unknown>>): MediaKind | un
   const mime = inlineMime(record);
   if (mime === undefined) return undefined;
   return mime.startsWith('image/') ? 'image' : 'document';
+}
+
+interface InlineMatch {
+  readonly record: Readonly<Record<string, unknown>>;
+  readonly field: 'inlineData' | 'inline_data' | 'self';
+  readonly mime: string;
+  readonly data: string;
+}
+
+function inlineMatchOf(part: Readonly<Record<string, unknown>>): InlineMatch | undefined {
+  const candidates: readonly (readonly ['inlineData' | 'inline_data' | 'self', unknown])[] = [
+    ['inlineData', part.inlineData],
+    ['inline_data', part.inline_data],
+    ['self', part],
+  ];
+  for (const [field, value] of candidates) {
+    if (!isRecord(value)) continue;
+    const mime = inlineMime(value);
+    if (mime !== undefined && typeof value.data === 'string') {
+      return { record: value, field, mime, data: value.data };
+    }
+  }
+  return undefined;
+}
+
+function replaceInlineData(
+  part: Readonly<Record<string, unknown>>,
+  match: InlineMatch,
+  data: string,
+  mimeType: string,
+): Record<string, unknown> {
+  const mimeKey = typeof match.record.mime_type === 'string' ? 'mime_type' : 'mimeType';
+  const updatedInline = { ...match.record, [mimeKey]: mimeType, data };
+  if (match.field === 'self') return updatedInline;
+  return { ...part, [match.field]: updatedInline };
+}
+
+function displayNameOf(record: Readonly<Record<string, unknown>>): string | undefined {
+  if (typeof record.displayName === 'string' && record.displayName.length > 0) {
+    return record.displayName;
+  }
+  if (typeof record.display_name === 'string' && record.display_name.length > 0) {
+    return record.display_name;
+  }
+  return undefined;
+}
+
+function replaceStrippedRefs(
+  value: unknown,
+  refs: ReadonlyMap<string, string>,
+  used: Set<string>,
+): unknown {
+  if (refs.size === 0) return value;
+  if (Array.isArray(value)) {
+    const items: unknown[] = value;
+    const next = items.map((item) => replaceStrippedRefs(item, refs, used));
+    return next.every((item, idx) => item === items[idx]) ? value : next;
+  }
+  if (!isRecord(value)) return value;
+  if (typeof value.$ref === 'string') {
+    const notice = refs.get(value.$ref);
+    if (notice !== undefined) {
+      used.add(value.$ref);
+      return notice;
+    }
+  }
+  const original = Object.entries(value);
+  const entries = original.map(([key, item]): [string, unknown] => [
+    key,
+    replaceStrippedRefs(item, refs, used),
+  ]);
+  return entries.every(([, item], idx) => item === original[idx]?.[1])
+    ? value
+    : Object.fromEntries(entries);
+}
+
+function appendNoticesToResponse(response: unknown, notices: readonly string[]): unknown {
+  if (notices.length === 0) return response;
+  const joined = notices.join('\n');
+  if (typeof response === 'string') {
+    return response.length > 0 ? `${response}\n${joined}` : joined;
+  }
+  if (isRecord(response)) {
+    if (typeof response.output === 'string') {
+      const output = response.output.length > 0 ? `${response.output}\n${joined}` : joined;
+      return { ...response, output };
+    }
+    return { ...response, amygdala_note: joined };
+  }
+  return { output: joined };
+}
+
+async function rewriteFunctionResponse(
+  fr: Readonly<Record<string, unknown>>,
+  handle: MediaHandler,
+): Promise<Readonly<Record<string, unknown>>> {
+  if (!Array.isArray(fr.parts)) return fr;
+  const kept: unknown[] = [];
+  const textEntries: { readonly text: string; readonly displayName?: string }[] = [];
+  const refs = new Map<string, string>();
+  let partsChanged = false;
+  for (const part of fr.parts) {
+    const match = isRecord(part) ? inlineMatchOf(part) : undefined;
+    const kind = match === undefined ? undefined : agyMediaKind(match.record);
+    if (match === undefined || kind === undefined) {
+      kept.push(part);
+      continue;
+    }
+    const outcome = await handle({
+      kind,
+      mime: match.mime,
+      data: match.data,
+      fromTool: true,
+    });
+    if (outcome.kind === 'keep') {
+      kept.push(part);
+    } else if (outcome.kind === 'redact') {
+      partsChanged = true;
+      kept.push(
+        replaceInlineData(
+          part as Readonly<Record<string, unknown>>,
+          match,
+          outcome.data,
+          outcome.mimeType,
+        ),
+      );
+    } else {
+      partsChanged = true;
+      const text = outcome.kind === 'strip' ? outcome.notice : outcome.text;
+      const displayName = displayNameOf(match.record);
+      if (displayName !== undefined) refs.set(displayName, text);
+      textEntries.push(displayName === undefined ? { text } : { text, displayName });
+    }
+  }
+  if (!partsChanged) return fr;
+  if (textEntries.length === 0) return { ...fr, parts: kept };
+  const usedRefs = new Set<string>();
+  const resolved = replaceStrippedRefs(fr.response, refs, usedRefs);
+  const unreferenced = textEntries
+    .filter((entry) => entry.displayName === undefined || !usedRefs.has(entry.displayName))
+    .map((entry) => entry.text);
+  const response = appendNoticesToResponse(resolved, unreferenced);
+  // FunctionResponsePart only permits inlineData/fileData (no text), so drop replaced parts
+  // and omit an empty parts array rather than risking a 400 INVALID_ARGUMENT.
+  const rest = Object.fromEntries(Object.entries(fr).filter(([key]) => key !== 'parts'));
+  return kept.length > 0 ? { ...rest, response, parts: kept } : { ...rest, response };
+}
+
+async function rewriteAgyMedia(body: unknown, handle: MediaHandler): Promise<unknown> {
+  if (!isRecord(body)) return body;
+  const req = isRecord(body.request) ? body.request : body;
+  const wrapped = req !== body;
+  if (!Array.isArray(req.contents)) return body;
+  const originalContents: unknown[] = req.contents;
+  let changed = false;
+  const contents: unknown[] = [];
+  for (const content of originalContents) {
+    if (!isRecord(content) || !Array.isArray(content.parts)) {
+      contents.push(content);
+      continue;
+    }
+    const originalParts: unknown[] = content.parts;
+    const turnHasTool = originalParts.some(
+      (part) => isRecord(part) && isRecord(part.functionResponse),
+    );
+    let partsChanged = false;
+    const parts: unknown[] = [];
+    for (const part of originalParts) {
+      if (!isRecord(part)) {
+        parts.push(part);
+        continue;
+      }
+      if (isRecord(part.functionResponse)) {
+        const nextFr = await rewriteFunctionResponse(part.functionResponse, handle);
+        if (nextFr !== part.functionResponse) {
+          partsChanged = true;
+          parts.push({ ...part, functionResponse: nextFr });
+        } else {
+          parts.push(part);
+        }
+        continue;
+      }
+      const match = inlineMatchOf(part);
+      const kind = match === undefined ? undefined : agyMediaKind(match.record);
+      if (match === undefined || kind === undefined) {
+        parts.push(part);
+        continue;
+      }
+      const outcome = await handle({
+        kind,
+        mime: match.mime,
+        data: match.data,
+        fromTool: turnHasTool,
+      });
+      if (outcome.kind === 'keep') {
+        parts.push(part);
+      } else if (outcome.kind === 'redact') {
+        partsChanged = true;
+        parts.push(replaceInlineData(part, match, outcome.data, outcome.mimeType));
+      } else {
+        partsChanged = true;
+        parts.push({ text: outcome.kind === 'strip' ? outcome.notice : outcome.text });
+      }
+    }
+    if (partsChanged) {
+      changed = true;
+      contents.push({ ...content, parts });
+    } else {
+      contents.push(content);
+    }
+  }
+  if (!changed) return body;
+  const nextReq = { ...req, contents };
+  return wrapped ? { ...body, request: nextReq } : nextReq;
 }
 
 function injectAgyNote(body: unknown, note: string): unknown {
@@ -373,6 +588,7 @@ export const agyProvider: Provider = {
     key === 'thoughtSignature' || (key === 'data' && inlineMime(record) !== undefined),
   mediaKind: agyMediaKind,
   injectNote: injectAgyNote,
+  rewriteMedia: rewriteAgyMedia,
   createStreamRestorer: createAgyStreamRestorer,
   restoreWholeReply: restoreAgyReply,
   inspectRequest: inspectAgyRequest,

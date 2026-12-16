@@ -28,6 +28,7 @@ import { LISTEN_HOST, startProxy, type Proxy } from './proxy.ts';
 import { createScrubber, type Decision } from './scrub.ts';
 import { NOT_BUILT } from './touchid.ts';
 import { tunnelRecorder } from './vendors.ts';
+import { visionOps, type VisionOps } from './vision.ts';
 import { createWatchHub } from './watch.ts';
 
 export { CONTROL_SOCKET } from './control.ts';
@@ -101,6 +102,8 @@ export interface ServeDeps {
   readonly loadRDKit?: () => Promise<RDKitModule>;
   /** Where a secret detector reads its items: the Keychain unless a test says otherwise. */
   readonly secrets?: SecretSource;
+  /** Local Vision + PDFKit helper; probed from `vision/amygdala-vision` unless a test overrides it. */
+  readonly vision?: VisionOps;
 }
 
 export interface Running {
@@ -203,9 +206,28 @@ export function logLine(decision: Decision, at: Date): string {
   const hits = Object.entries(decision.hits)
     .map(([name, count]) => ` ${name}=${String(count)}`)
     .join('');
+  const stripped =
+    decision.stripped === undefined
+      ? ''
+      : [
+          decision.stripped.images > 0
+            ? ` stripped_images=${String(decision.stripped.images)}`
+            : '',
+          decision.stripped.documents > 0
+            ? ` stripped_documents=${String(decision.stripped.documents)}`
+            : '',
+        ].join('');
+  const redacted =
+    decision.redacted === undefined
+      ? ''
+      : ` redacted_images=${String(decision.redacted.images)}(${String(decision.redacted.boxes)})`;
+  const extracted =
+    decision.extracted === undefined
+      ? ''
+      : ` extracted_documents=${String(decision.extracted.documents)}`;
   const thread = decision.thread ? ' thread' : '';
   const reason = decision.reason === undefined ? '' : ` (${decision.reason})`;
-  return `${at.toISOString()} ${decision.action} ${decision.host} ${decision.method} ${decision.path}${hits}${thread}${reason}`;
+  return `${at.toISOString()} ${decision.action} ${decision.host} ${decision.method} ${decision.path}${hits}${stripped}${redacted}${extracted}${thread}${reason}`;
 }
 
 /** A decision as one audit line: what happened, never what the request held. */
@@ -218,6 +240,9 @@ const auditEntry = (decision: Decision, at: Date) => ({
   hits: decision.hits,
   images: decision.images,
   documents: decision.documents,
+  ...(decision.stripped === undefined ? {} : { stripped: decision.stripped }),
+  ...(decision.redacted === undefined ? {} : { redacted: decision.redacted }),
+  ...(decision.extracted === undefined ? {} : { extracted: decision.extracted }),
   thread: decision.thread,
   ...(decision.reason === undefined ? {} : { reason: decision.reason }),
 });
@@ -413,10 +438,15 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
       pid: process.pid,
       detectors: detectorNames,
     });
+    const visionCandidate = deps.vision ?? visionOps();
+    const vision = visionCandidate.available() ? visionCandidate : undefined;
     const handler = createScrubber({
       key,
       detectors,
       trust: config.trust,
+      media: config.media,
+      mediaExplicit: config.mediaExplicit,
+      ...(vision === undefined ? {} : { vision }),
       sessionNote: sessionNote(config),
       forward: deps.forward ?? forwarder(),
       watch: watchHub,

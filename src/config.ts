@@ -5,6 +5,13 @@ import { buildDetectors, checkIdentities, type Detector } from './engine/detecto
 import type { PatternConfig } from './engine/detectors/pattern.ts';
 import { isRecord } from './engine/stream.ts';
 import { DEFAULT_SMILES_MODE, SMILES_MODES, type SmilesConfig } from './molecules/smiles.ts';
+import {
+  DEFAULT_MEDIA_POLICY,
+  DOCUMENT_ACTIONS,
+  IMAGE_ACTIONS,
+  type MediaExplicit,
+  type MediaPolicy,
+} from './media.ts';
 import { trustRule, type TrustOptions } from './engine/trust.ts';
 import { defaultInterceptHosts } from './providers/registry.ts';
 
@@ -21,6 +28,7 @@ const MIN_PORT = 1024;
 const MAX_PORT = 65_535;
 const PROXY_KEYS = ['intercept_hosts', 'port'];
 const CLAUDE_KEYS = ['bedrock'];
+const MEDIA_KEYS = ['documents', 'tool_images', 'user_images'];
 /** What the `claude` function does when CLAUDE_CODE_USE_BEDROCK is on (decision 37). */
 export const BEDROCK_CHOICES = ['without-amygdala', 'refuse'] as const;
 export type BedrockChoice = (typeof BEDROCK_CHOICES)[number];
@@ -59,6 +67,15 @@ trusted_prefixes = []                # e.g. "mcp__plugin_myops_myops__"
 #   "without-amygdala"  run Claude Code on Bedrock without amygdala, with a one-line note
 #   "refuse"            stop and say why; \`command claude\` runs that one session anyway
 bedrock = "without-amygdala"
+
+# [media]
+# How embedded binary media is handled on model requests.
+# Once \`npm run add-vision\` is built, unconfigured documents auto-upgrade to "extract"
+# and unconfigured user_images auto-upgrade to "redact" (Hybrid); tool_images stays "strip"
+# unless opted in below.
+# documents = "strip"                # "strip" | "extract" (PDFKit text) | "allow"
+# tool_images = "strip"              # "strip" | "redact"  (Vision OCR)  | "allow"
+# user_images = "allow"              # "allow" | "redact"  (Vision OCR)  | "strip"
 
 [proxy]
 port = 47070                         # 1024-65535; a second data folder needs its own
@@ -101,6 +118,8 @@ export interface Config {
   readonly interceptHosts: readonly string[];
   readonly port: number;
   readonly bedrock: BedrockChoice;
+  readonly media: MediaPolicy;
+  readonly mediaExplicit: MediaExplicit;
 }
 
 /** The config can't be used; the message names the file and the key at fault. */
@@ -330,6 +349,35 @@ function bedrockFrom(root: Table): BedrockChoice {
   return table.oneOf('bedrock', BEDROCK_CHOICES);
 }
 
+function mediaFrom(root: Table): {
+  readonly media: MediaPolicy;
+  readonly mediaExplicit: MediaExplicit;
+} {
+  const table = root.table('media', MEDIA_KEYS);
+  if (table === undefined) return { media: DEFAULT_MEDIA_POLICY, mediaExplicit: {} };
+  const hasDocs = table.has('documents');
+  const hasTool = table.has('tool_images');
+  const hasUser = table.has('user_images');
+  return {
+    media: {
+      documents: hasDocs
+        ? table.oneOf('documents', DOCUMENT_ACTIONS)
+        : DEFAULT_MEDIA_POLICY.documents,
+      toolImages: hasTool
+        ? table.oneOf('tool_images', IMAGE_ACTIONS)
+        : DEFAULT_MEDIA_POLICY.toolImages,
+      userImages: hasUser
+        ? table.oneOf('user_images', IMAGE_ACTIONS)
+        : DEFAULT_MEDIA_POLICY.userImages,
+    },
+    mediaExplicit: {
+      ...(hasDocs ? { documents: true } : {}),
+      ...(hasTool ? { toolImages: true } : {}),
+      ...(hasUser ? { userImages: true } : {}),
+    },
+  };
+}
+
 /** The top-level table of the TOML in `text`, its keys checked. */
 function rootOf(text: string, file: string): Table {
   let document: unknown;
@@ -345,7 +393,7 @@ function rootOf(text: string, file: string): Table {
       { cause: error },
     );
   }
-  return new Table(file, '', document, ['detectors', 'restore', 'claude', 'proxy']);
+  return new Table(file, '', document, ['detectors', 'restore', 'claude', 'media', 'proxy']);
 }
 
 /** The config in `text`, fully checked; `file` only names where it came from in errors. */
@@ -357,6 +405,7 @@ export function parseConfig(text: string, file: string): Config {
     interceptHosts: hostsFrom(root),
     port: portFrom(root),
     bedrock: bedrockFrom(root),
+    ...mediaFrom(root),
   };
 }
 

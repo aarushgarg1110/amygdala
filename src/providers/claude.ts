@@ -1,6 +1,7 @@
 import { StringDecoder } from 'node:string_decoder';
 import { restoreMessage } from '../engine/restore.ts';
 import { isRecord, StreamParser, type StreamEvent } from '../engine/stream.ts';
+import type { MediaHandler } from '../media.ts';
 import { restoringChunks } from '../reply.ts';
 import { extractTags } from './tags.ts';
 import type { ChunkObserver, MediaKind, Provider, WatchDelta, WatchRequest } from './types.ts';
@@ -36,6 +37,106 @@ function claudeMediaKind(record: Readonly<Record<string, unknown>>): MediaKind |
   if (!isBase64Block(record)) return undefined;
   const mediaType = typeof record.media_type === 'string' ? record.media_type : '';
   return mediaType.startsWith('image/') ? 'image' : 'document';
+}
+
+function claudeBlockMedia(block: Readonly<Record<string, unknown>>):
+  | {
+      readonly kind: MediaKind;
+      readonly mime: string | undefined;
+      readonly data: string;
+      readonly wrapped: boolean;
+    }
+  | undefined {
+  const wrapped = isRecord(block.source);
+  const source = wrapped ? (block.source as Readonly<Record<string, unknown>>) : block;
+  const kind = claudeMediaKind(source);
+  if (kind === undefined || typeof source.data !== 'string') return undefined;
+  const mime =
+    typeof source.media_type === 'string' && source.media_type.length > 0
+      ? source.media_type
+      : undefined;
+  return { kind, mime, data: source.data, wrapped };
+}
+
+async function rewriteClaudeBlocks(
+  blocks: readonly unknown[],
+  handle: MediaHandler,
+  inTool: boolean,
+): Promise<readonly unknown[]> {
+  let changed = false;
+  const next: unknown[] = [];
+  for (const block of blocks) {
+    if (!isRecord(block)) {
+      next.push(block);
+      continue;
+    }
+    if (block.type === 'tool_result' && Array.isArray(block.content)) {
+      const content = await rewriteClaudeBlocks(block.content, handle, true);
+      if (content !== block.content) {
+        changed = true;
+        next.push({ ...block, content });
+      } else {
+        next.push(block);
+      }
+      continue;
+    }
+    const media = claudeBlockMedia(block);
+    if (media === undefined) {
+      next.push(block);
+      continue;
+    }
+    const outcome = await handle({
+      kind: media.kind,
+      mime: media.mime,
+      data: media.data,
+      fromTool: inTool,
+    });
+    if (outcome.kind === 'keep') {
+      next.push(block);
+    } else if (outcome.kind === 'strip') {
+      changed = true;
+      next.push({ type: 'text', text: outcome.notice });
+    } else if (outcome.kind === 'extract') {
+      changed = true;
+      next.push({ type: 'text', text: outcome.text });
+    } else {
+      changed = true;
+      next.push(
+        media.wrapped
+          ? {
+              ...block,
+              source: {
+                ...(block.source as Readonly<Record<string, unknown>>),
+                media_type: outcome.mimeType,
+                data: outcome.data,
+              },
+            }
+          : { ...block, media_type: outcome.mimeType, data: outcome.data },
+      );
+    }
+  }
+  return changed ? next : blocks;
+}
+
+async function rewriteClaudeMedia(body: unknown, handle: MediaHandler): Promise<unknown> {
+  if (!isRecord(body) || !Array.isArray(body.messages)) return body;
+  const original: unknown[] = body.messages;
+  let changed = false;
+  const messages: unknown[] = [];
+  for (const message of original) {
+    if (!isRecord(message) || !Array.isArray(message.content)) {
+      messages.push(message);
+      continue;
+    }
+    const content = await rewriteClaudeBlocks(message.content, handle, false);
+    if (content !== message.content) {
+      changed = true;
+      messages.push({ ...message, content });
+    } else {
+      messages.push(message);
+    }
+  }
+  return changed ? { ...body, messages } : body;
 }
 
 const CLAUDE_HOOK_TAGS = ['system-reminder', 'total_tokens'] as const;
@@ -238,6 +339,7 @@ export const claudeProvider: Provider = {
   isSignedBlock: (record) => typeof record.type === 'string' && SIGNED_BLOCKS.has(record.type),
   isUntouchedKey: (record, key) => key === 'signature' || (isBase64Block(record) && key === 'data'),
   mediaKind: claudeMediaKind,
+  rewriteMedia: rewriteClaudeMedia,
   createStreamRestorer: (map, trust) => restoringChunks(map, trust),
   restoreWholeReply: (body, map, trust) => restoreMessage(body, map, trust),
   inspectRequest: inspectClaudeRequest,
