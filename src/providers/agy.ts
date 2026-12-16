@@ -464,43 +464,80 @@ function createAgyStreamRestorer(map: TokenMap, options?: TrustOptions): ChunkRe
 
 const AGY_HOOK_TAGS = ['SYSTEM_MESSAGE', 'ADDITIONAL_METADATA', 'USER_SETTINGS_CHANGE'] as const;
 const AGY_USER_TAGS = ['USER_REQUEST'] as const;
+const AGY_SYSTEM_PREAMBLE =
+  /The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*\n*/g;
+
+/** Collects every trailing content item after the last `model` turn (agy appends PreInvocation hooks as a separate trailing `user` entry). */
+function trailingAgyContents(contents: readonly unknown[]): readonly Record<string, unknown>[] {
+  const trailing: Record<string, unknown>[] = [];
+  for (let i = contents.length - 1; i >= 0; i -= 1) {
+    const item = contents[i];
+    if (!isRecord(item) || !Array.isArray(item.parts)) break;
+    if (trailing.length > 0 && item.role === 'model') break;
+    trailing.push(item);
+    if (item.role === 'model') break;
+  }
+  trailing.reverse();
+  return trailing;
+}
+
+function classifyAgyInternal(
+  body: Readonly<Record<string, unknown>>,
+  text: string,
+): string | undefined {
+  if (typeof body.requestType === 'string' && SKIP_NOTE_TYPES.has(body.requestType)) {
+    return body.requestType;
+  }
+  if (text.startsWith('Classify the following command.')) return 'classify';
+  return undefined;
+}
 
 function inspectAgyRequest(body: unknown): WatchRequest | undefined {
   if (!isRecord(body)) return undefined;
   const req = isRecord(body.request) ? body.request : body;
   if (!Array.isArray(req.contents) || req.contents.length === 0) return undefined;
-  const last: unknown = req.contents.at(-1);
-  if (!isRecord(last) || !Array.isArray(last.parts)) return undefined;
+  const trailing = trailingAgyContents(req.contents);
+  if (trailing.length === 0) return undefined;
 
   const texts: string[] = [];
   const hooks: string[] = [];
   const toolResults: string[] = [];
-  for (const part of last.parts) {
-    if (!isRecord(part) || part.thought === true) continue;
-    if (typeof part.text === 'string') {
-      const { extracted: hookParts, rest: afterHooks } = extractTags(part.text, AGY_HOOK_TAGS);
-      hooks.push(...hookParts);
-      const { extracted: userParts, rest } = extractTags(afterHooks, AGY_USER_TAGS);
-      texts.push(...userParts);
-      if (rest.length > 0) texts.push(rest);
-    } else if (isRecord(part.functionResponse) && typeof part.functionResponse.name === 'string') {
-      const res = part.functionResponse.response;
-      const text = typeof res === 'string' ? res : JSON.stringify(res);
-      toolResults.push(`${part.functionResponse.name}: ${text}`);
-    } else if (isRecord(part.functionCall) && typeof part.functionCall.name === 'string') {
-      texts.push(`tool_use ${part.functionCall.name}`);
-    } else {
-      const inline = isRecord(part.inlineData) ? agyMediaKind(part.inlineData) : agyMediaKind(part);
-      texts.push(inline === undefined ? '[part]' : `[${inline}]`);
+  for (const content of trailing) {
+    const parts = content.parts as readonly unknown[];
+    for (const part of parts) {
+      if (!isRecord(part) || part.thought === true) continue;
+      if (typeof part.text === 'string') {
+        const cleaned = part.text.replace(AGY_SYSTEM_PREAMBLE, '');
+        const { extracted: hookParts, rest: afterHooks } = extractTags(cleaned, AGY_HOOK_TAGS);
+        hooks.push(...hookParts);
+        const { extracted: userParts, rest } = extractTags(afterHooks, AGY_USER_TAGS);
+        texts.push(...userParts);
+        if (rest.length > 0) texts.push(rest);
+      } else if (
+        isRecord(part.functionResponse) &&
+        typeof part.functionResponse.name === 'string'
+      ) {
+        const res = part.functionResponse.response;
+        const text = typeof res === 'string' ? res : JSON.stringify(res);
+        toolResults.push(`${part.functionResponse.name}: ${text}`);
+      } else if (isRecord(part.functionCall) && typeof part.functionCall.name === 'string') {
+        texts.push(`tool_use ${part.functionCall.name}`);
+      } else {
+        const inline = isRecord(part.inlineData)
+          ? agyMediaKind(part.inlineData)
+          : agyMediaKind(part);
+        texts.push(inline === undefined ? '[part]' : `[${inline}]`);
+      }
     }
   }
 
   const joined = texts.join('\n');
   const hookFields = hooks.length > 0 ? { hooks } : {};
-  if (typeof body.requestType === 'string' && SKIP_NOTE_TYPES.has(body.requestType)) {
+  const internal = classifyAgyInternal(body, joined);
+  if (internal !== undefined) {
     return {
       kind: 'internal',
-      label: body.requestType,
+      label: internal,
       ...(joined.length > 0 ? { text: joined } : {}),
       ...hookFields,
     };

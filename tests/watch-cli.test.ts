@@ -52,6 +52,21 @@ async function mockControlServer(reply: string): Promise<string> {
 describe('control watch protocol', () => {
   test('should parse op watch on the control socket', () => {
     expect(parseRequest(JSON.stringify({ op: 'watch' }))).toEqual({ op: 'watch' });
+    expect(
+      parseRequest(JSON.stringify({ op: 'watch', sinceMs: 1000, last: 10, follow: false })),
+    ).toEqual({ op: 'watch', sinceMs: 1000, last: 10, follow: false });
+    expect(parseRequest(JSON.stringify({ op: 'watch', sinceMs: -1 }))).toEqual({
+      ok: false,
+      error: 'invalid watch sinceMs',
+    });
+    expect(parseRequest(JSON.stringify({ op: 'watch', last: 0 }))).toEqual({
+      ok: false,
+      error: 'invalid watch last',
+    });
+    expect(parseRequest(JSON.stringify({ op: 'watch', follow: 'no' }))).toEqual({
+      ok: false,
+      error: 'invalid watch follow',
+    });
   });
 });
 
@@ -536,5 +551,75 @@ describe('amygdala watch CLI', () => {
     const missingProvider = await main(['watch', '--provider'], mainDeps(folder));
     expect(missingProvider.exitCode).toBe(2);
     expect(missingProvider.stderr).toContain('unknown provider');
+
+    const badSince = await main(['watch', '--since', 'bogus'], mainDeps(folder));
+    expect(badSince.exitCode).toBe(2);
+    expect(badSince.stderr).toContain('--since');
+
+    const badLast = await main(['watch', '--last', '0'], mainDeps(folder));
+    expect(badLast.exitCode).toBe(2);
+    expect(badLast.stderr).toContain('--last');
+  });
+
+  test('should replay buffered RAM events with --since / --last and exit cleanly with --no-follow', async () => {
+    const up = await upstream((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          response: { candidates: [{ content: { parts: [{ text: 'replayed reply' }] } }] },
+        }),
+      );
+    }, WATCH_UPSTREAM_CERTS);
+
+    const folder = await dataFolder();
+    const running = await serve(folder.dir, {
+      ...folder.deps,
+      forward: forwarder({
+        upstreamCa: [WATCH_UPSTREAM_CERTS.caPem],
+        resolve: () => ({ host: '127.0.0.1', port: up.port }),
+      }),
+    });
+    CLEANUP.push(() => running.close());
+
+    // Send an agy request with NO watcher attached — the RAM ring buffer captures it.
+    const ca = readFileSync(join(folder.dir, CA_FILE), 'utf8');
+    const secure = await secureThrough(running.port, ca, undefined, { host: AGY_HOST });
+    await send(
+      secure,
+      { method: 'POST', path: '/v1internal:generateContent', headers: { host: AGY_HOST } },
+      Buffer.from(
+        JSON.stringify({
+          request: {
+            contents: [
+              { role: 'user', parts: [{ text: '<USER_REQUEST>Check CUST-0001</USER_REQUEST>' }] },
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: 'The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[context] 5%\n</SYSTEM_MESSAGE>',
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    let output = '';
+    const outcome = await main(['watch', '--since=5m', '--last=20', '--no-follow', '--no-color'], {
+      ...mainDeps(folder),
+      stdoutWrite: (c) => {
+        output += c;
+      },
+      onSignals: () => undefined,
+    });
+    expect(outcome.exitCode).toBe(0);
+    expect(output).toContain('YOU');
+    expect(output).toContain('Check CUST_');
+    expect(output).not.toContain('CUST-0001');
+    expect(output).not.toContain('The following is a');
+    expect(output).toContain('replayed reply');
+    expect(output).not.toContain('proxy stopped');
   });
 });

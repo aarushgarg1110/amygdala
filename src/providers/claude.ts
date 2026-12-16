@@ -169,6 +169,7 @@ function classifyClaudeInternal(
   hasTools: boolean,
 ): string | undefined {
   if (text.includes('[SUGGESTION MODE:')) return 'suggest';
+  if (text.startsWith('The user stepped away and is coming back.')) return 'recap';
   if (hasTools) return undefined;
   if (
     text.includes('<session>') ||

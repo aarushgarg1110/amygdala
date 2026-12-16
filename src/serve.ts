@@ -29,7 +29,7 @@ import { createScrubber, type Decision } from './scrub.ts';
 import { NOT_BUILT } from './touchid.ts';
 import { tunnelRecorder } from './vendors.ts';
 import { visionOps, type VisionOps } from './vision.ts';
-import { createWatchHub } from './watch.ts';
+import { createWatchHub, MAX_WATCH_HISTORY_BYTES, MAX_WATCH_HISTORY_EVENTS } from './watch.ts';
 
 export { CONTROL_SOCKET } from './control.ts';
 // Owner only: the socket will carry what `watch` shows, which is the user's whole conversation.
@@ -321,7 +321,10 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
   };
   const hits: Record<string, number> = {};
   const tunnels = tunnelRecorder(record, deps.log, now);
-  const watchHub = createWatchHub();
+  const watchHub = createWatchHub({
+    maxHistoryBytes: MAX_WATCH_HISTORY_BYTES,
+    maxHistoryEvents: MAX_WATCH_HISTORY_EVENTS,
+  });
   // Filled in once the proxy is up; until then the socket answers NOT_YET.
   const live: {
     running?: { status: () => Status; change: DenylistChange; reload: () => object };
@@ -364,6 +367,15 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
         }
         const { port: livePort, pid } = live.running.status();
         client.write(`${JSON.stringify({ ok: true, watching: true, port: livePort, pid })}\n`);
+        const replay = watchHub.snapshot({
+          ...(request.sinceMs === undefined ? {} : { sinceMs: request.sinceMs }),
+          ...(request.last === undefined ? {} : { last: request.last }),
+        });
+        for (const entry of replay) client.write(entry);
+        if (request.follow === false) {
+          client.end();
+          return;
+        }
         watchHub.add(client);
         return;
       }
