@@ -24,7 +24,7 @@ import { refusingFunction, SHELLS, setupLine, shellFunction } from './shell.ts';
 import { queryStatus, serve, ServeError, type Running, type Status } from './serve.ts';
 import { TouchIdError, touchIdOps } from './touchid.ts';
 import { TOUCHID_FILE, TouchIdStore } from './touchid-store.ts';
-import { watchStream } from './watch.ts';
+import { parseDurationMs, watchStream } from './watch.ts';
 
 /** What a command prints and the code it exits with; the entry point does the writing. */
 export interface Outcome {
@@ -318,6 +318,9 @@ async function runWatch(options: readonly string[], deps: MainDeps): Promise<Out
   let provider: string | undefined;
   let modelOnly = false;
   let noColor = false;
+  let sinceMs: number | undefined;
+  let last: number | undefined;
+  let follow = true;
   for (let i = 0; i < options.length; i += 1) {
     const arg = options[i] ?? '';
     if (arg === '--model-only') {
@@ -326,6 +329,30 @@ async function runWatch(options: readonly string[], deps: MainDeps): Promise<Out
       modelOnly = false;
     } else if (arg === '--no-color') {
       noColor = true;
+    } else if (arg === '--no-follow') {
+      follow = false;
+    } else if (arg === '--since' || arg.startsWith('--since=')) {
+      const value = arg === '--since' ? options[++i] : arg.slice('--since='.length);
+      const durationMs = value === undefined ? undefined : parseDurationMs(value);
+      if (durationMs === undefined) {
+        return {
+          exitCode: EXIT_USAGE,
+          stdout: '',
+          stderr: `amygdala watch: invalid --since duration "${value ?? ''}" (use e.g. 30s, 5m, 1h)\n`,
+        };
+      }
+      sinceMs = Date.now() - durationMs;
+    } else if (arg === '--last' || arg.startsWith('--last=')) {
+      const value = arg === '--last' ? options[++i] : arg.slice('--last='.length);
+      const parsed = value === undefined || !/^\d+$/.test(value) ? NaN : Number(value);
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        return {
+          exitCode: EXIT_USAGE,
+          stdout: '',
+          stderr: `amygdala watch: invalid --last count "${value ?? ''}" (expected a positive integer)\n`,
+        };
+      }
+      last = parsed;
     } else if (arg === '--provider' || arg.startsWith('--provider=')) {
       const value = arg === '--provider' ? options[++i] : arg.slice('--provider='.length);
       if (value === undefined || providerById(value) === undefined) {
@@ -351,6 +378,9 @@ async function runWatch(options: readonly string[], deps: MainDeps): Promise<Out
     ...(provider === undefined ? {} : { provider }),
     modelOnly,
     color,
+    ...(sinceMs === undefined ? {} : { sinceMs }),
+    ...(last === undefined ? {} : { last }),
+    follow,
     write,
     onSignals: deps.onSignals,
   });

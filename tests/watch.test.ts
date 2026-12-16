@@ -10,6 +10,7 @@ import type { Decision } from '../src/scrub.ts';
 import {
   createWatchFormatter,
   createWatchHub,
+  parseDurationMs,
   parseWatchEvent,
   type WatchEvent,
   type WatchSink,
@@ -1301,5 +1302,62 @@ describe('watch formatter', () => {
     });
     expect(userTurn).toContain('(×1 repeated)');
     expect(userTurn).toContain('TURN 1');
+    expect(format.flush()).toBe('');
+
+    // Trailing repeated net lines flush cleanly via format.flush() at EOF.
+    format({
+      type: 'out',
+      id: 7,
+      time: '2026-12-16T01:00:06.000Z',
+      provider: 'agy',
+      model: false,
+      decision: blockedDecision,
+    });
+    format({
+      type: 'out',
+      id: 8,
+      time: '2026-12-16T01:00:07.000Z',
+      provider: 'agy',
+      model: false,
+      decision: blockedDecision,
+    });
+    expect(format.flush()).toContain('(×1 repeated)');
+  });
+
+  test('should parse --since duration strings and retain bounded in-memory history in WatchHub', () => {
+    expect(parseDurationMs('30s')).toBe(30_000);
+    expect(parseDurationMs('5m')).toBe(300_000);
+    expect(parseDurationMs('1.5h')).toBe(5_400_000);
+    expect(parseDurationMs('0m')).toBeUndefined();
+    expect(parseDurationMs('-5m')).toBeUndefined();
+    expect(parseDurationMs('5d')).toBeUndefined();
+    expect(parseDurationMs('bogus')).toBeUndefined();
+
+    const hub = createWatchHub({ maxHistoryBytes: 2048, maxHistoryEvents: 3 });
+    expect(hub.hasWatchers()).toBe(true);
+    expect(hub.snapshot()).toEqual([]);
+
+    const t1 = '2026-12-16T01:00:00.000Z';
+    const t2 = '2026-12-16T01:05:00.000Z';
+    const t3 = '2026-12-16T01:10:00.000Z';
+    hub.emit({ type: 'out', id: 1, time: t1, model: false, decision: DECISION });
+    hub.emit({ type: 'out', id: 2, time: t2, model: false, decision: DECISION });
+    hub.emit({ type: 'in-delta', id: 2, provider: 'agy', delta: { kind: 'text', text: 'hi' } });
+    hub.emit({ type: 'out', id: 3, time: t3, model: false, decision: DECISION });
+
+    // Max 3 events retained: event 1 was evicted.
+    const lastAll = hub.snapshot({ last: 10 });
+    expect(lastAll).toHaveLength(3);
+    expect(lastAll[0]).toContain('"id":2');
+
+    // --since filters by timestamp (in-delta inherits t2).
+    const sinceT2 = hub.snapshot({ sinceMs: Date.parse(t2) });
+    expect(sinceT2).toHaveLength(3);
+    const sinceT3 = hub.snapshot({ sinceMs: Date.parse(t3) });
+    expect(sinceT3).toHaveLength(1);
+    expect(sinceT3[0]).toContain('"id":3');
+
+    // --last slices from the filtered set.
+    expect(hub.snapshot({ sinceMs: Date.parse(t2), last: 2 })).toHaveLength(2);
   });
 });

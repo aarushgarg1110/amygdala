@@ -22,8 +22,13 @@ export type ControlRequest =
   | { readonly op: 'denylist-remove'; readonly name: string }
   // Reads the secret detector's Keychain items again (#134); a proxy from before refuses it.
   | { readonly op: 'secrets-reload' }
-  // Subscribes to live scrubbed wire events over the control socket (#157).
-  | { readonly op: 'watch' };
+  // Subscribes to live scrubbed wire events over the control socket (#157), with optional RAM replay.
+  | {
+      readonly op: 'watch';
+      readonly sinceMs?: number;
+      readonly last?: number;
+      readonly follow?: boolean;
+    };
 
 /** The running serve gave an answer that isn't one. */
 export class ControlError extends Error {
@@ -54,7 +59,32 @@ export function parseRequest(line: string): ControlRequest | Refusal {
     return refusal('not a control request');
   }
   if (isRecord(value) && value.op === 'secrets-reload') return { op: 'secrets-reload' };
-  if (isRecord(value) && value.op === 'watch') return { op: 'watch' };
+  if (isRecord(value) && value.op === 'watch') {
+    const sinceMs = value.sinceMs;
+    const last = value.last;
+    const follow = value.follow;
+    if (
+      sinceMs !== undefined &&
+      (typeof sinceMs !== 'number' || !Number.isFinite(sinceMs) || sinceMs < 0)
+    ) {
+      return refusal('invalid watch sinceMs');
+    }
+    if (
+      last !== undefined &&
+      (typeof last !== 'number' || !Number.isSafeInteger(last) || last <= 0)
+    ) {
+      return refusal('invalid watch last');
+    }
+    if (follow !== undefined && typeof follow !== 'boolean') {
+      return refusal('invalid watch follow');
+    }
+    return {
+      op: 'watch',
+      ...(sinceMs === undefined ? {} : { sinceMs }),
+      ...(last === undefined ? {} : { last }),
+      ...(follow === undefined ? {} : { follow }),
+    };
+  }
   if (!isRecord(value) || typeof value.name !== 'string') return refusal('not a control request');
   if (value.op === 'denylist-remove') return { op: value.op, name: value.name };
   if (

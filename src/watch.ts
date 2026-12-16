@@ -9,10 +9,24 @@ import type { Decision } from './scrub.ts';
 
 /** Drop a stalled watcher rather than backpressuring live proxy traffic (#157). */
 export const MAX_WATCHER_BUFFER_BYTES = 1024 * 1024;
+/** Bounded in-memory ring buffer for `amygdala watch --since/--last` (RAM only, never disk). */
+export const MAX_WATCH_HISTORY_BYTES = 8 * 1024 * 1024;
+export const MAX_WATCH_HISTORY_EVENTS = 2_000;
 /** Generous per-block character cap: preserves real prompts/hooks/tool output while bounding blobs. */
 export const MAX_BLOCK_CHARS = 16_000;
 const MAX_TRACKED_REQUESTS = 256;
 const TURN_RULE_WIDTH = 74;
+const DURATION_UNITS: Readonly<Record<string, number>> = { s: 1_000, m: 60_000, h: 3_600_000 };
+
+/** Parses a short duration like `30s`, `5m`, or `1h` into milliseconds, or undefined if invalid. */
+export function parseDurationMs(spec: string): number | undefined {
+  const match = /^(\d+(?:\.\d+)?)(s|m|h)$/.exec(spec.trim());
+  if (match === null) return undefined;
+  const amount = Number(match[1]);
+  const unit = DURATION_UNITS[match[2] ?? ''];
+  if (!Number.isFinite(amount) || amount <= 0 || unit === undefined) return undefined;
+  return Math.round(amount * unit);
+}
 
 /** One NDJSON event pushed from `serve` to connected `amygdala watch` clients (placeholders only). */
 export type WatchEvent =
@@ -54,22 +68,64 @@ export interface WatchSink {
   on(event: 'close' | 'error', listener: () => void): unknown;
 }
 
-/** Fan-out broadcaster on `control.sock`: zero cost when idle, drops stalled subscribers. */
+export interface WatchHistoryQuery {
+  readonly sinceMs?: number;
+  readonly last?: number;
+}
+
+export interface WatchHubOptions {
+  readonly maxBufferBytes?: number;
+  readonly maxHistoryBytes?: number;
+  readonly maxHistoryEvents?: number;
+}
+
+/** Fan-out broadcaster on `control.sock` with optional bounded in-memory ring buffer. */
 export interface WatchHub {
   hasWatchers(): boolean;
   add(sink: WatchSink): void;
   emit(event: WatchEvent): void;
+  snapshot(query?: WatchHistoryQuery): readonly string[];
   closeAll(): void;
 }
 
-export function createWatchHub(maxBufferBytes = MAX_WATCHER_BUFFER_BYTES): WatchHub {
+interface HistoryEntry {
+  readonly timeMs: number;
+  readonly line: string;
+  readonly bytes: number;
+}
+
+export function createWatchHub(
+  options: number | WatchHubOptions = MAX_WATCHER_BUFFER_BYTES,
+): WatchHub {
+  const maxBufferBytes =
+    typeof options === 'number' ? options : (options.maxBufferBytes ?? MAX_WATCHER_BUFFER_BYTES);
+  const maxHistoryBytes = typeof options === 'number' ? 0 : (options.maxHistoryBytes ?? 0);
+  const maxHistoryEvents =
+    typeof options === 'number' ? 0 : (options.maxHistoryEvents ?? MAX_WATCH_HISTORY_EVENTS);
+  const recordHistory = maxHistoryBytes > 0 && maxHistoryEvents > 0;
   const sinks = new Set<WatchSink>();
+  const history: HistoryEntry[] = [];
+  let historyBytes = 0;
+  let lastTimeMs = 0;
+
   const drop = (sink: WatchSink) => {
     sinks.delete(sink);
     sink.destroy();
   };
+
+  const eventTimeMs = (event: WatchEvent): number => {
+    if ('time' in event) {
+      const parsed = Date.parse(event.time);
+      if (!Number.isNaN(parsed)) {
+        lastTimeMs = parsed;
+        return parsed;
+      }
+    }
+    return lastTimeMs;
+  };
+
   return {
-    hasWatchers: () => sinks.size > 0,
+    hasWatchers: () => sinks.size > 0 || recordHistory,
     add: (sink) => {
       sinks.add(sink);
       const remove = () => {
@@ -81,8 +137,19 @@ export function createWatchHub(maxBufferBytes = MAX_WATCHER_BUFFER_BYTES): Watch
       });
     },
     emit: (event) => {
-      if (sinks.size === 0) return;
+      if (sinks.size === 0 && !recordHistory) return;
       const line = `${JSON.stringify(event)}\n`;
+      if (recordHistory) {
+        const bytes = Buffer.byteLength(line, 'utf8');
+        if (bytes <= maxHistoryBytes) {
+          history.push({ timeMs: eventTimeMs(event), line, bytes });
+          historyBytes += bytes;
+          while (history.length > maxHistoryEvents || historyBytes > maxHistoryBytes) {
+            const evicted = history.shift();
+            if (evicted !== undefined) historyBytes -= evicted.bytes;
+          }
+        }
+      }
       for (const sink of [...sinks]) {
         if (sink.writableLength > maxBufferBytes) {
           drop(sink);
@@ -94,6 +161,18 @@ export function createWatchHub(maxBufferBytes = MAX_WATCHER_BUFFER_BYTES): Watch
           drop(sink);
         }
       }
+    },
+    snapshot: (query = {}) => {
+      if (query.sinceMs === undefined && query.last === undefined) return [];
+      const filtered =
+        query.sinceMs === undefined
+          ? history
+          : history.filter((entry) => entry.timeMs >= (query.sinceMs ?? 0));
+      const sliced =
+        query.last !== undefined && query.last < filtered.length
+          ? filtered.slice(-query.last)
+          : filtered;
+      return sliced.map((entry) => entry.line);
     },
     closeAll: () => {
       for (const sink of [...sinks]) drop(sink);
@@ -232,12 +311,17 @@ function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void
   map.set(key, value);
 }
 
+export type WatchFormatter = ((event: WatchEvent) => string) & {
+  /** Flushes any buffered consecutive-net repeat summary at end of stream. */
+  flush(): string;
+};
+
 /**
  * Stateful terminal renderer for `amygdala watch` (#157): chat-first vertical rail with turn
  * dividers, highlighted YOU / provider badges, purple tool call+result pairing, blue internal
  * helper rails, and per-request reply assembly so concurrent events never interleave.
  */
-export function createWatchFormatter(options: WatchFilter = {}): (event: WatchEvent) => string {
+export function createWatchFormatter(options: WatchFilter = {}): WatchFormatter {
   const color = options.color !== false;
   const blockLimit = options.maxBlockChars ?? MAX_BLOCK_CHARS;
   const paint = (code: string) => (text: string) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
@@ -488,7 +572,7 @@ export function createWatchFormatter(options: WatchFilter = {}): (event: WatchEv
     return emitText(out);
   };
 
-  return (event) => {
+  const formatter = (event: WatchEvent): string => {
     if (!matches(event)) return '';
     if (event.type === 'out') return renderOutbound(event);
     if (event.type === 'in-start') {
@@ -536,11 +620,15 @@ export function createWatchFormatter(options: WatchFilter = {}): (event: WatchEv
     if (state === undefined) return '';
     return renderInbound(state, meta, event.time);
   };
+  return Object.assign(formatter, { flush: flushPendingNet });
 }
 
 export interface WatchClientOptions extends WatchFilter {
   readonly write: (text: string) => void;
   readonly onSignals: (signals: readonly NodeJS.Signals[], stop: () => void) => void;
+  readonly sinceMs?: number;
+  readonly last?: number;
+  readonly follow?: boolean;
 }
 
 export type WatchClientOutcome =
@@ -645,7 +733,9 @@ export function watchStream(dir: string, options: WatchClientOptions): Promise<W
     const onDisconnect = () => {
       if (settled) return;
       if (watching) {
-        options.write(`\n${dim('proxy stopped')}\n`);
+        const tail = format.flush();
+        if (tail.length > 0) options.write(tail);
+        if (options.follow !== false) options.write(`\n${dim('proxy stopped')}\n`);
         finish({ ok: true });
       } else {
         finish({ ok: false, kind: 'error', message: 'the running proxy gave no answer' });
@@ -658,7 +748,13 @@ export function watchStream(dir: string, options: WatchClientOptions): Promise<W
     });
 
     client.on('connect', () => {
-      client.write(`${JSON.stringify({ op: 'watch' })}\n`);
+      const payload = {
+        op: 'watch',
+        ...(options.sinceMs === undefined ? {} : { sinceMs: options.sinceMs }),
+        ...(options.last === undefined ? {} : { last: options.last }),
+        ...(options.follow === undefined ? {} : { follow: options.follow }),
+      };
+      client.write(`${JSON.stringify(payload)}\n`);
     });
 
     client.on('data', (chunk: Buffer) => {
