@@ -9,16 +9,25 @@ import { tokenizeText } from './engine/tokenize.ts';
 import type { TrustOptions } from './engine/trust.ts';
 import type { Forward, Relay, RequestHandler } from './intercept.ts';
 import {
+  createMediaProcessor,
   DEFAULT_MEDIA_POLICY,
+  hasExtracted,
+  hasRedacted,
   hasStripped,
-  NO_STRIPPED,
+  MediaCache,
+  OwnKeyMediaError,
+  resolveMediaPolicy,
+  type ExtractedMedia,
+  type MediaExplicit,
+  type MediaHandler,
   type MediaPolicy,
-  type MediaRewrite,
+  type RedactedMedia,
   type StrippedMedia,
 } from './media.ts';
 import { PROVIDERS, providerForModelRequest, providerForVendorHost } from './providers/registry.ts';
 import type { Provider } from './providers/types.ts';
 import { restoringRelay, type ReplyObserver } from './reply.ts';
+import type { VisionOps } from './vision.ts';
 import type { WatchEvent } from './watch.ts';
 
 /** Minimal broadcaster surface used by createScrubber to emit live watch events (#157). */
@@ -47,6 +56,10 @@ export interface Decision {
   readonly documents: number;
   /** Stripped media counts when at least one binary block was stripped by `[media]` policy. */
   readonly stripped?: StrippedMedia;
+  /** Redacted image counts when local OCR painted over matched text boxes. */
+  readonly redacted?: RedactedMedia;
+  /** Extracted PDF counts when local PDFKit replaced a PDF with scrubbed text. */
+  readonly extracted?: ExtractedMedia;
   /** The body has a `thread` field: the conversation is kept on Anthropic's side (Q10). */
   readonly thread: boolean;
 }
@@ -68,6 +81,10 @@ export interface ScrubOptions {
   readonly sessionNote?: string;
   /** How embedded binary media is handled on model requests (defaults to fail-closed strip). */
   readonly media?: MediaPolicy;
+  /** Which `[media]` keys were configured explicitly, for Hybrid default resolution. */
+  readonly mediaExplicit?: MediaExplicit;
+  /** Local macOS Vision + PDFKit helper when available; omit to stay on pure Phase 1 strip. */
+  readonly vision?: VisionOps;
   /** Optional live watch broadcaster; zero cost when `hasWatchers()` is false (#157). */
   readonly watch?: WatchEmitter;
   readonly now?: () => Date;
@@ -83,6 +100,8 @@ interface Counted {
   readonly images: number;
   readonly documents: number;
   readonly stripped?: StrippedMedia;
+  readonly redacted?: RedactedMedia;
+  readonly extracted?: ExtractedMedia;
   readonly thread: boolean;
 }
 
@@ -172,8 +191,12 @@ interface Scanning {
   readonly hits: Hits;
   readonly scan: (text: string, hits: Hits) => string;
   readonly tokenizer: RequestTokenizer;
-  readonly rewriteMedia?: (body: unknown, policy: MediaPolicy) => MediaRewrite;
+  readonly detectors: readonly Detector[];
+  readonly map: TokenMap;
+  readonly rewriteMedia?: (body: unknown, handle: MediaHandler) => Promise<unknown>;
   readonly media: MediaPolicy;
+  readonly vision?: VisionOps;
+  readonly mediaCache: MediaCache;
   readonly injectNote?: (body: unknown, note: string) => unknown;
   readonly sessionNote?: string;
 }
@@ -183,7 +206,7 @@ const isGzipEncoding = (encoding: string): boolean => {
   return normalized === 'gzip' || normalized === 'x-gzip';
 };
 
-function judge({
+async function judge({
   request,
   bytes,
   limit,
@@ -192,11 +215,15 @@ function judge({
   hits,
   scan,
   tokenizer,
+  detectors,
+  map,
   rewriteMedia,
   media,
+  vision,
+  mediaCache,
   injectNote,
   sessionNote,
-}: Scanning): Verdict {
+}: Scanning): Promise<Verdict> {
   // The URL and headers can't be rewritten safely, so a value there blocks the request.
   const outside: Hits = {};
   scan(`${url}\n${decoded(url)}\n${request.rawHeaders.join('\n')}`, outside);
@@ -247,29 +274,53 @@ function judge({
     return blocked(`a protected value outside a model request (${counts(result.hits)})`, thread);
   }
   const { images, documents } = result;
-  const mediaResult =
-    model && rewriteMedia !== undefined
-      ? rewriteMedia(result.body, media)
-      : { body: result.body, stripped: NO_STRIPPED };
-  const didStrip = hasStripped(mediaResult.stripped);
+  let bodyAfterMedia = result.body;
+  let stripped: StrippedMedia | undefined;
+  let redacted: RedactedMedia | undefined;
+  let extracted: ExtractedMedia | undefined;
+  if (model && rewriteMedia !== undefined) {
+    const processor = createMediaProcessor({
+      policy: media,
+      detectors,
+      map,
+      ...(vision === undefined ? {} : { vision }),
+      cache: mediaCache,
+    });
+    try {
+      bodyAfterMedia = await rewriteMedia(result.body, processor.handle);
+    } catch (error) {
+      if (error instanceof OwnKeyMediaError) {
+        return blocked("it holds amygdala's own key", thread);
+      }
+      throw error;
+    }
+    const summary = processor.summary();
+    add(hits, summary.hits);
+    if (hasStripped(summary.stripped)) stripped = summary.stripped;
+    if (hasRedacted(summary.redacted)) redacted = summary.redacted;
+    if (hasExtracted(summary.extracted)) extracted = summary.extracted;
+  }
+  const didMedia = stripped !== undefined || redacted !== undefined || extracted !== undefined;
   const outBody =
     model && sessionNote !== undefined && injectNote !== undefined
-      ? injectNote(mediaResult.body, sessionNote)
-      : mediaResult.body;
-  const changed = found || didStrip || outBody !== mediaResult.body;
+      ? injectNote(bodyAfterMedia, sessionNote)
+      : bodyAfterMedia;
+  const changed = found || didMedia || outBody !== bodyAfterMedia;
   const send = changed
     ? gzipped
       ? gzipSync(Buffer.from(JSON.stringify(outBody)))
       : Buffer.from(JSON.stringify(outBody))
     : bytes;
   return {
-    action: found || didStrip ? 'tokenized' : 'forwarded',
+    action: found || didMedia ? 'tokenized' : 'forwarded',
     reason: undefined,
     send,
     outBody,
     images,
     documents,
-    ...(didStrip ? { stripped: mediaResult.stripped } : {}),
+    ...(stripped === undefined ? {} : { stripped }),
+    ...(redacted === undefined ? {} : { redacted }),
+    ...(extracted === undefined ? {} : { extracted }),
     thread,
   };
 }
@@ -294,7 +345,12 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
     providers.map((provider) => [provider.id, restoringRelay(map, options.trust, provider)]),
   );
   const limit = options.maxBodyBytes ?? MAX_BODY_BYTES;
-  const media = options.media ?? DEFAULT_MEDIA_POLICY;
+  const media = resolveMediaPolicy(
+    options.media ?? DEFAULT_MEDIA_POLICY,
+    options.mediaExplicit ?? {},
+    options.vision !== undefined,
+  );
+  const mediaCache = new MediaCache();
   const now = options.now ?? (() => new Date());
   let nextId = 0;
   const scan = (text: string, hits: Hits) => {
@@ -317,116 +373,124 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
     const model = provider !== undefined;
     const tokenizer = (provider && tokenizers.get(provider.id)) ?? fallbackTokenizer;
     readBody(request, limit, (body) => {
-      const hits: Hits = {};
-      let path = UNSCANNED;
-      let verdict: Verdict;
-      try {
-        path = scan(decoded(rawPath), {});
-        verdict = body.ok
-          ? judge({
-              request,
-              bytes: body.bytes,
-              limit,
-              model,
-              url,
-              hits,
-              scan,
-              tokenizer,
-              ...(provider?.rewriteMedia !== undefined
-                ? { rewriteMedia: provider.rewriteMedia }
-                : {}),
-              media,
-              ...(provider?.injectNote !== undefined ? { injectNote: provider.injectNote } : {}),
-              ...(options.sessionNote !== undefined ? { sessionNote: options.sessionNote } : {}),
-            })
-          : blocked(body.reason, false);
-      } catch (error) {
-        const collided =
-          error instanceof PlaceholderCollisionError || error instanceof KeyCollisionError;
-        verdict = blocked(
-          collided ? 'two values produced one placeholder' : 'the scan failed',
-          false,
-        );
-      }
-      const decision: Decision = {
-        host: target.host,
-        method: String(request.method),
-        path,
-        action: verdict.action,
-        reason: verdict.reason,
-        hits,
-        images: verdict.images,
-        documents: verdict.documents,
-        ...(verdict.stripped === undefined ? {} : { stripped: verdict.stripped }),
-        thread: verdict.thread,
-      };
-      try {
-        options.report(decision);
-      } catch (error) {
-        // A request that couldn't be recorded must not leave (B4); and an error thrown here would
-        // otherwise go uncaught and take the proxy down.
-        verdict = blocked((error as Error).message, verdict.thread);
-      }
-      const id = ++nextId;
-      const { watch } = options;
-      if (watch?.hasWatchers()) {
-        const watched =
-          verdict.action !== 'blocked' && verdict.outBody !== undefined
-            ? provider?.inspectRequest?.(verdict.outBody)
-            : undefined;
-        watch.emit({
-          type: 'out',
-          id,
-          time: now().toISOString(),
-          ...(vendor === undefined ? {} : { provider: vendor.id }),
-          model,
-          decision: {
-            ...decision,
-            action: verdict.action,
-            reason: verdict.reason,
-          },
-          ...(watched === undefined ? {} : { request: watched }),
-        });
-      }
-      if (verdict.action !== 'blocked') {
-        let relay: Relay | undefined;
-        if (provider !== undefined) {
-          if (watch === undefined) {
-            relay = relays.get(provider.id);
-          } else {
-            const observe: ReplyObserver = {
-              isActive: () => watch.hasWatchers(),
-              onStart: () => {
-                watch.emit({
-                  type: 'in-start',
-                  id,
-                  time: now().toISOString(),
-                  provider: provider.id,
-                  host: target.host,
-                  path,
-                });
-              },
-              onDelta: (delta) => {
-                watch.emit({ type: 'in-delta', id, provider: provider.id, delta });
-              },
-              onEnd: () => {
-                watch.emit({
-                  type: 'in-end',
-                  id,
-                  time: now().toISOString(),
-                  provider: provider.id,
-                });
-              },
-            };
-            relay = restoringRelay(map, options.trust, provider, observe);
-          }
+      void (async () => {
+        const hits: Hits = {};
+        let path = UNSCANNED;
+        let verdict: Verdict;
+        try {
+          path = scan(decoded(rawPath), {});
+          verdict = body.ok
+            ? await judge({
+                request,
+                bytes: body.bytes,
+                limit,
+                model,
+                url,
+                hits,
+                scan,
+                tokenizer,
+                detectors,
+                map,
+                ...(provider?.rewriteMedia !== undefined
+                  ? { rewriteMedia: provider.rewriteMedia }
+                  : {}),
+                media,
+                ...(options.vision === undefined ? {} : { vision: options.vision }),
+                mediaCache,
+                ...(provider?.injectNote !== undefined ? { injectNote: provider.injectNote } : {}),
+                ...(options.sessionNote !== undefined ? { sessionNote: options.sessionNote } : {}),
+              })
+            : blocked(body.reason, false);
+        } catch (error) {
+          const collided =
+            error instanceof PlaceholderCollisionError || error instanceof KeyCollisionError;
+          verdict = blocked(
+            collided ? 'two values produced one placeholder' : 'the scan failed',
+            false,
+          );
         }
-        options.forward(request, response, target, {
-          body: verdict.send,
-          ...(relay !== undefined ? { headers: READABLE, relay } : {}),
-        });
-      } else if (body.ok) block(response, verdict.reason, false);
-      else if (!body.gone) block(response, verdict.reason, true);
+        const decision: Decision = {
+          host: target.host,
+          method: String(request.method),
+          path,
+          action: verdict.action,
+          reason: verdict.reason,
+          hits,
+          images: verdict.images,
+          documents: verdict.documents,
+          ...(verdict.stripped === undefined ? {} : { stripped: verdict.stripped }),
+          ...(verdict.redacted === undefined ? {} : { redacted: verdict.redacted }),
+          ...(verdict.extracted === undefined ? {} : { extracted: verdict.extracted }),
+          thread: verdict.thread,
+        };
+        try {
+          options.report(decision);
+        } catch (error) {
+          // A request that couldn't be recorded must not leave (B4); and an error thrown here would
+          // otherwise go uncaught and take the proxy down.
+          verdict = blocked((error as Error).message, verdict.thread);
+        }
+        const id = ++nextId;
+        const { watch } = options;
+        if (watch?.hasWatchers()) {
+          const watched =
+            verdict.action !== 'blocked' && verdict.outBody !== undefined
+              ? provider?.inspectRequest?.(verdict.outBody)
+              : undefined;
+          watch.emit({
+            type: 'out',
+            id,
+            time: now().toISOString(),
+            ...(vendor === undefined ? {} : { provider: vendor.id }),
+            model,
+            decision: {
+              ...decision,
+              action: verdict.action,
+              reason: verdict.reason,
+            },
+            ...(watched === undefined ? {} : { request: watched }),
+          });
+        }
+        if (verdict.action !== 'blocked') {
+          let relay: Relay | undefined;
+          if (provider !== undefined) {
+            if (watch === undefined) {
+              relay = relays.get(provider.id);
+            } else {
+              const observe: ReplyObserver = {
+                isActive: () => watch.hasWatchers(),
+                onStart: () => {
+                  watch.emit({
+                    type: 'in-start',
+                    id,
+                    time: now().toISOString(),
+                    provider: provider.id,
+                    host: target.host,
+                    path,
+                  });
+                },
+                onDelta: (delta) => {
+                  watch.emit({ type: 'in-delta', id, provider: provider.id, delta });
+                },
+                onEnd: () => {
+                  watch.emit({
+                    type: 'in-end',
+                    id,
+                    time: now().toISOString(),
+                    provider: provider.id,
+                  });
+                },
+              };
+              relay = restoringRelay(map, options.trust, provider, observe);
+            }
+          }
+          options.forward(request, response, target, {
+            body: verdict.send,
+            ...(relay !== undefined ? { headers: READABLE, relay } : {}),
+          });
+        } else if (body.ok) block(response, verdict.reason, false);
+        else if (!body.gone) block(response, verdict.reason, true);
+      })();
     });
   };
 }

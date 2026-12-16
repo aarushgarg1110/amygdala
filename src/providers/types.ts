@@ -1,6 +1,6 @@
 import type { TokenMap } from '../engine/token-map.ts';
 import type { TrustOptions } from '../engine/trust.ts';
-import type { MediaPolicy, MediaRewrite } from '../media.ts';
+import type { MediaHandler } from '../media.ts';
 import type { ChunkRestorer } from '../reply.ts';
 
 /** Embedded binary media kind counted in audit logs without tokenizing its payload. */
@@ -66,8 +66,8 @@ export interface Provider extends RequestSchema, ReplyRestorer {
   readonly isModelRequest: (host: string, method: string, path: string) => boolean;
   /** Optionally appends amygdala's session note into a parsed model request body (#158). */
   readonly injectNote?: (body: unknown, note: string) => unknown;
-  /** Rewrites disallowed binary media blocks in a tokenized model request according to `policy`. */
-  readonly rewriteMedia?: (body: unknown, policy: MediaPolicy) => MediaRewrite;
+  /** Rewrites binary media blocks in a tokenized model request via the shared media handler. */
+  readonly rewriteMedia?: (body: unknown, handle: MediaHandler) => Promise<unknown>;
   /** Extracts the structured newest turn from a post-tokenization model request for `amygdala watch` (#157). */
   readonly inspectRequest?: (body: unknown) => WatchRequest | undefined;
 }

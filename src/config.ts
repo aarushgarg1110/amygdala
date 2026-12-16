@@ -5,7 +5,13 @@ import { buildDetectors, checkIdentities, type Detector } from './engine/detecto
 import type { PatternConfig } from './engine/detectors/pattern.ts';
 import { isRecord } from './engine/stream.ts';
 import { DEFAULT_SMILES_MODE, SMILES_MODES, type SmilesConfig } from './molecules/smiles.ts';
-import { DEFAULT_MEDIA_POLICY, MEDIA_ACTIONS, type MediaPolicy } from './media.ts';
+import {
+  DEFAULT_MEDIA_POLICY,
+  DOCUMENT_ACTIONS,
+  IMAGE_ACTIONS,
+  type MediaExplicit,
+  type MediaPolicy,
+} from './media.ts';
 import { trustRule, type TrustOptions } from './engine/trust.ts';
 import { defaultInterceptHosts } from './providers/registry.ts';
 
@@ -63,10 +69,13 @@ trusted_prefixes = []                # e.g. "mcp__plugin_myops_myops__"
 bedrock = "without-amygdala"
 
 # [media]
-# How embedded binary media is handled on model requests ("strip" or "allow").
-# documents = "strip"                # PDFs and other non-image blobs (fail-closed default)
-# tool_images = "strip"              # images returned by tools such as read_file / Read
-# user_images = "allow"              # screenshots attached directly by the user
+# How embedded binary media is handled on model requests.
+# Once \`npm run add-vision\` is built, unconfigured documents auto-upgrade to "extract"
+# and unconfigured user_images auto-upgrade to "redact" (Hybrid); tool_images stays "strip"
+# unless opted in below.
+# documents = "strip"                # "strip" | "extract" (PDFKit text) | "allow"
+# tool_images = "strip"              # "strip" | "redact"  (Vision OCR)  | "allow"
+# user_images = "allow"              # "allow" | "redact"  (Vision OCR)  | "strip"
 
 [proxy]
 port = 47070                         # 1024-65535; a second data folder needs its own
@@ -110,6 +119,7 @@ export interface Config {
   readonly port: number;
   readonly bedrock: BedrockChoice;
   readonly media: MediaPolicy;
+  readonly mediaExplicit: MediaExplicit;
 }
 
 /** The config can't be used; the message names the file and the key at fault. */
@@ -339,19 +349,32 @@ function bedrockFrom(root: Table): BedrockChoice {
   return table.oneOf('bedrock', BEDROCK_CHOICES);
 }
 
-function mediaFrom(root: Table): MediaPolicy {
+function mediaFrom(root: Table): {
+  readonly media: MediaPolicy;
+  readonly mediaExplicit: MediaExplicit;
+} {
   const table = root.table('media', MEDIA_KEYS);
-  if (table === undefined) return DEFAULT_MEDIA_POLICY;
+  if (table === undefined) return { media: DEFAULT_MEDIA_POLICY, mediaExplicit: {} };
+  const hasDocs = table.has('documents');
+  const hasTool = table.has('tool_images');
+  const hasUser = table.has('user_images');
   return {
-    documents: table.has('documents')
-      ? table.oneOf('documents', MEDIA_ACTIONS)
-      : DEFAULT_MEDIA_POLICY.documents,
-    toolImages: table.has('tool_images')
-      ? table.oneOf('tool_images', MEDIA_ACTIONS)
-      : DEFAULT_MEDIA_POLICY.toolImages,
-    userImages: table.has('user_images')
-      ? table.oneOf('user_images', MEDIA_ACTIONS)
-      : DEFAULT_MEDIA_POLICY.userImages,
+    media: {
+      documents: hasDocs
+        ? table.oneOf('documents', DOCUMENT_ACTIONS)
+        : DEFAULT_MEDIA_POLICY.documents,
+      toolImages: hasTool
+        ? table.oneOf('tool_images', IMAGE_ACTIONS)
+        : DEFAULT_MEDIA_POLICY.toolImages,
+      userImages: hasUser
+        ? table.oneOf('user_images', IMAGE_ACTIONS)
+        : DEFAULT_MEDIA_POLICY.userImages,
+    },
+    mediaExplicit: {
+      ...(hasDocs ? { documents: true } : {}),
+      ...(hasTool ? { toolImages: true } : {}),
+      ...(hasUser ? { userImages: true } : {}),
+    },
   };
 }
 
@@ -382,7 +405,7 @@ export function parseConfig(text: string, file: string): Config {
     interceptHosts: hostsFrom(root),
     port: portFrom(root),
     bedrock: bedrockFrom(root),
-    media: mediaFrom(root),
+    ...mediaFrom(root),
   };
 }
 

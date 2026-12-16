@@ -1,13 +1,7 @@
 import { StringDecoder } from 'node:string_decoder';
 import { restoreMessage } from '../engine/restore.ts';
 import { isRecord, StreamParser, type StreamEvent } from '../engine/stream.ts';
-import {
-  NO_STRIPPED,
-  shouldStripMedia,
-  strippedNotice,
-  type MediaPolicy,
-  type MediaRewrite,
-} from '../media.ts';
+import type { MediaHandler } from '../media.ts';
 import { restoringChunks } from '../reply.ts';
 import { extractTags } from './tags.ts';
 import type { ChunkObserver, MediaKind, Provider, WatchDelta, WatchRequest } from './types.ts';
@@ -45,62 +39,104 @@ function claudeMediaKind(record: Readonly<Record<string, unknown>>): MediaKind |
   return mediaType.startsWith('image/') ? 'image' : 'document';
 }
 
-function claudeBlockMedia(
-  block: Readonly<Record<string, unknown>>,
-): { readonly kind: MediaKind; readonly mime: string | undefined } | undefined {
-  const source = isRecord(block.source) ? block.source : block;
+function claudeBlockMedia(block: Readonly<Record<string, unknown>>):
+  | {
+      readonly kind: MediaKind;
+      readonly mime: string | undefined;
+      readonly data: string;
+      readonly wrapped: boolean;
+    }
+  | undefined {
+  const wrapped = isRecord(block.source);
+  const source = wrapped ? (block.source as Readonly<Record<string, unknown>>) : block;
   const kind = claudeMediaKind(source);
-  if (kind === undefined) return undefined;
+  if (kind === undefined || typeof source.data !== 'string') return undefined;
   const mime =
     typeof source.media_type === 'string' && source.media_type.length > 0
       ? source.media_type
       : undefined;
-  return { kind, mime };
+  return { kind, mime, data: source.data, wrapped };
 }
 
-interface StripTally {
-  images: number;
-  documents: number;
-}
-
-function rewriteClaudeBlocks(
+async function rewriteClaudeBlocks(
   blocks: readonly unknown[],
-  policy: MediaPolicy,
+  handle: MediaHandler,
   inTool: boolean,
-  tally: StripTally,
-): readonly unknown[] {
-  const next = blocks.map((block) => {
-    if (!isRecord(block)) return block;
+): Promise<readonly unknown[]> {
+  let changed = false;
+  const next: unknown[] = [];
+  for (const block of blocks) {
+    if (!isRecord(block)) {
+      next.push(block);
+      continue;
+    }
     if (block.type === 'tool_result' && Array.isArray(block.content)) {
-      const content = rewriteClaudeBlocks(block.content, policy, true, tally);
-      return content === block.content ? block : { ...block, content };
+      const content = await rewriteClaudeBlocks(block.content, handle, true);
+      if (content !== block.content) {
+        changed = true;
+        next.push({ ...block, content });
+      } else {
+        next.push(block);
+      }
+      continue;
     }
     const media = claudeBlockMedia(block);
-    if (media === undefined || !shouldStripMedia(media.kind, inTool, policy)) return block;
-    if (media.kind === 'image') tally.images += 1;
-    else tally.documents += 1;
-    return { type: 'text', text: strippedNotice(media.kind, media.mime, inTool) };
-  });
-  return next.every((block, idx) => block === blocks[idx]) ? blocks : next;
+    if (media === undefined) {
+      next.push(block);
+      continue;
+    }
+    const outcome = await handle({
+      kind: media.kind,
+      mime: media.mime,
+      data: media.data,
+      fromTool: inTool,
+    });
+    if (outcome.kind === 'keep') {
+      next.push(block);
+    } else if (outcome.kind === 'strip') {
+      changed = true;
+      next.push({ type: 'text', text: outcome.notice });
+    } else if (outcome.kind === 'extract') {
+      changed = true;
+      next.push({ type: 'text', text: outcome.text });
+    } else {
+      changed = true;
+      next.push(
+        media.wrapped
+          ? {
+              ...block,
+              source: {
+                ...(block.source as Readonly<Record<string, unknown>>),
+                media_type: outcome.mimeType,
+                data: outcome.data,
+              },
+            }
+          : { ...block, media_type: outcome.mimeType, data: outcome.data },
+      );
+    }
+  }
+  return changed ? next : blocks;
 }
 
-function rewriteClaudeMedia(body: unknown, policy: MediaPolicy): MediaRewrite {
-  if (!isRecord(body) || !Array.isArray(body.messages)) {
-    return { body, stripped: NO_STRIPPED };
-  }
-  const tally: StripTally = { images: 0, documents: 0 };
+async function rewriteClaudeMedia(body: unknown, handle: MediaHandler): Promise<unknown> {
+  if (!isRecord(body) || !Array.isArray(body.messages)) return body;
   const original: unknown[] = body.messages;
-  const messages = original.map((message) => {
-    if (!isRecord(message) || !Array.isArray(message.content)) return message;
-    const content = rewriteClaudeBlocks(message.content, policy, false, tally);
-    return content === message.content ? message : { ...message, content };
-  });
-  return {
-    body: messages.every((message, idx) => message === original[idx])
-      ? body
-      : { ...body, messages },
-    stripped: tally,
-  };
+  let changed = false;
+  const messages: unknown[] = [];
+  for (const message of original) {
+    if (!isRecord(message) || !Array.isArray(message.content)) {
+      messages.push(message);
+      continue;
+    }
+    const content = await rewriteClaudeBlocks(message.content, handle, false);
+    if (content !== message.content) {
+      changed = true;
+      messages.push({ ...message, content });
+    } else {
+      messages.push(message);
+    }
+  }
+  return changed ? { ...body, messages } : body;
 }
 
 const CLAUDE_HOOK_TAGS = ['system-reminder', 'total_tokens'] as const;

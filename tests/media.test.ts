@@ -4,8 +4,9 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, expect, test } from 'vitest';
 import { ConfigError, parseConfig } from '../src/config.ts';
 import { createPatternDetector } from '../src/engine/detectors/pattern.ts';
+import { TokenMap } from '../src/engine/token-map.ts';
 import type { Forward, Outgoing, Target } from '../src/intercept.ts';
-import { DEFAULT_MEDIA_POLICY, type MediaPolicy } from '../src/media.ts';
+import { createMediaProcessor, DEFAULT_MEDIA_POLICY, type MediaPolicy } from '../src/media.ts';
 import { agyProvider } from '../src/providers/agy.ts';
 import { claudeProvider } from '../src/providers/claude.ts';
 import { createScrubber, type Decision } from '../src/scrub.ts';
@@ -101,12 +102,18 @@ function scrubOnce(options: {
 // Phase 1 media protection spec table (documents & tool images stripped fail-closed by default).
 describe('media protection phase 1', () => {
   describe('agy provider media rewriting', () => {
-    const rewriteAgy = (body: unknown, policy: MediaPolicy = DEFAULT_MEDIA_POLICY) => {
+    const rewriteAgy = async (body: unknown, policy: MediaPolicy = DEFAULT_MEDIA_POLICY) => {
       if (agyProvider.rewriteMedia === undefined) throw new Error('missing agy rewriteMedia');
-      return agyProvider.rewriteMedia(body, policy);
+      const processor = createMediaProcessor({
+        policy,
+        detectors: [DETECTOR],
+        map: new TokenMap(KEY),
+      });
+      const outBody = await agyProvider.rewriteMedia(body, processor.handle);
+      return { body: outBody, stripped: processor.summary().stripped };
     };
 
-    test('strips application/pdf from functionResponse.parts, drops empty parts, resolves $ref, and appends notice to response (1)', () => {
+    test('strips application/pdf from functionResponse.parts, drops empty parts, resolves $ref, and appends notice to response (1)', async () => {
       // 1a. With $ref + displayName + non-ref second part + empty output string + non-output object + string response
       const payload = {
         request: {
@@ -150,7 +157,7 @@ describe('media protection phase 1', () => {
         },
       };
 
-      const out = rewriteAgy(payload);
+      const out = await rewriteAgy(payload);
       expect(out.stripped).toEqual({ images: 0, documents: 2 });
       const contents = (
         out.body as {
@@ -178,7 +185,7 @@ describe('media protection phase 1', () => {
       );
     });
 
-    test('strips image/* from functionResponse.parts (camelCase and snake_case) and appends tool-image notice (2)', () => {
+    test('strips image/* from functionResponse.parts (camelCase and snake_case) and appends tool-image notice (2)', async () => {
       const payload = {
         contents: [
           {
@@ -233,7 +240,7 @@ describe('media protection phase 1', () => {
         ],
       };
 
-      const out = rewriteAgy(payload);
+      const out = await rewriteAgy(payload);
       expect(out.stripped).toEqual({ images: 6, documents: 0 });
       const parts = (
         out.body as { contents: [{ parts: { functionResponse: Record<string, unknown> }[] }] }
@@ -258,7 +265,7 @@ describe('media protection phase 1', () => {
       });
     });
 
-    test('strips sibling inlineData images in a contents turn carrying a functionResponse (3)', () => {
+    test('strips sibling inlineData images in a contents turn carrying a functionResponse (3)', async () => {
       const payload = {
         request: {
           contents: [
@@ -274,7 +281,7 @@ describe('media protection phase 1', () => {
         },
       };
 
-      const out = rewriteAgy(payload);
+      const out = await rewriteAgy(payload);
       expect(out.stripped).toEqual({ images: 1, documents: 0 });
       const parts = (out.body as { request: { contents: [{ parts: unknown[] }] } }).request
         .contents[0].parts;
@@ -284,7 +291,7 @@ describe('media protection phase 1', () => {
       expect(parts[2]).toBe('raw-string-part');
     });
 
-    test('strips top-level user inlineData documents (PDF, audio, video, unknown non-image MIME) into text parts (4)', () => {
+    test('strips top-level user inlineData documents (PDF, audio, video, unknown non-image MIME) into text parts (4)', async () => {
       const payload = {
         request: {
           contents: [
@@ -301,7 +308,7 @@ describe('media protection phase 1', () => {
         },
       };
 
-      const out = rewriteAgy(payload);
+      const out = await rewriteAgy(payload);
       expect(out.stripped).toEqual({ images: 0, documents: 4 });
       const parts = (out.body as { request: { contents: [{ parts: unknown[] }] } }).request
         .contents[0].parts;
@@ -321,7 +328,7 @@ describe('media protection phase 1', () => {
       ]);
     });
 
-    test('keeps top-level user inlineData images by default and strips them when userImages is strip (5)', () => {
+    test('keeps top-level user inlineData images by default and strips them when userImages is strip (5)', async () => {
       const payload = {
         request: {
           contents: [
@@ -337,29 +344,35 @@ describe('media protection phase 1', () => {
         },
       };
 
-      const kept = rewriteAgy(payload);
+      const kept = await rewriteAgy(payload);
       expect(kept.body).toBe(payload);
       expect(kept.stripped).toEqual({ images: 0, documents: 0 });
 
-      const stripped = rewriteAgy(payload, { ...DEFAULT_MEDIA_POLICY, userImages: 'strip' });
+      const stripped = await rewriteAgy(payload, { ...DEFAULT_MEDIA_POLICY, userImages: 'strip' });
       expect(stripped.stripped).toEqual({ images: 1, documents: 0 });
       const parts = (stripped.body as { request: { contents: [string, { parts: unknown[] }] } })
         .request.contents[1].parts;
       expect(parts[1]).toEqual({ text: '[image/png stripped by amygdala]' });
 
       // Non-record / missing contents return input unchanged
-      expect(rewriteAgy('plain').body).toBe('plain');
-      expect(rewriteAgy({ request: {} }).stripped).toEqual({ images: 0, documents: 0 });
+      expect((await rewriteAgy('plain')).body).toBe('plain');
+      expect((await rewriteAgy({ request: {} })).stripped).toEqual({ images: 0, documents: 0 });
     });
   });
 
   describe('claude provider media rewriting', () => {
-    const rewriteClaude = (body: unknown, policy: MediaPolicy = DEFAULT_MEDIA_POLICY) => {
+    const rewriteClaude = async (body: unknown, policy: MediaPolicy = DEFAULT_MEDIA_POLICY) => {
       if (claudeProvider.rewriteMedia === undefined) throw new Error('missing claude rewriteMedia');
-      return claudeProvider.rewriteMedia(body, policy);
+      const processor = createMediaProcessor({
+        policy,
+        detectors: [DETECTOR],
+        map: new TokenMap(KEY),
+      });
+      const outBody = await claudeProvider.rewriteMedia(body, processor.handle);
+      return { body: outBody, stripped: processor.summary().stripped };
     };
 
-    test('strips user-message base64 document blocks into text notices (6)', () => {
+    test('strips user-message base64 document blocks into text notices (6)', async () => {
       const payload = {
         messages: [
           {
@@ -375,7 +388,7 @@ describe('media protection phase 1', () => {
         ],
       };
 
-      const out = rewriteClaude(payload);
+      const out = await rewriteClaude(payload);
       expect(out.stripped).toEqual({ images: 0, documents: 1 });
       const content = (out.body as { messages: [{ content: unknown[] }] }).messages[0].content;
       expect(content).toEqual([
@@ -387,7 +400,7 @@ describe('media protection phase 1', () => {
       ]);
     });
 
-    test('strips image and document blocks inside tool_result while preserving sibling tokenized text blocks (7)', () => {
+    test('strips image and document blocks inside tool_result while preserving sibling tokenized text blocks (7)', async () => {
       const payload = {
         messages: [
           {
@@ -418,7 +431,7 @@ describe('media protection phase 1', () => {
         ],
       };
 
-      const out = rewriteClaude(payload);
+      const out = await rewriteClaude(payload);
       expect(out.stripped).toEqual({ images: 1, documents: 1 });
       const blocks = (out.body as { messages: [{ content: { content: unknown[] }[] }] }).messages[0]
         .content;
@@ -436,7 +449,7 @@ describe('media protection phase 1', () => {
       expect(blocks[1]).toBe(payload.messages[0]?.content[1]);
     });
 
-    test('keeps top-level user image blocks by default and strips them when userImages is strip (8)', () => {
+    test('keeps top-level user image blocks by default and strips them when userImages is strip (8)', async () => {
       const payload = {
         messages: [
           'non-record-message',
@@ -454,21 +467,24 @@ describe('media protection phase 1', () => {
         ],
       };
 
-      const kept = rewriteClaude(payload);
+      const kept = await rewriteClaude(payload);
       expect(kept.body).toBe(payload);
       expect(kept.stripped).toEqual({ images: 0, documents: 0 });
 
-      const stripped = rewriteClaude(payload, { ...DEFAULT_MEDIA_POLICY, userImages: 'strip' });
+      const stripped = await rewriteClaude(payload, {
+        ...DEFAULT_MEDIA_POLICY,
+        userImages: 'strip',
+      });
       expect(stripped.stripped).toEqual({ images: 1, documents: 0 });
       const content = (stripped.body as { messages: [string, unknown, { content: unknown[] }] })
         .messages[2].content;
       expect(content[1]).toEqual({ type: 'text', text: '[image/png stripped by amygdala]' });
 
       // Non-record / missing messages return input unchanged
-      expect(rewriteClaude('plain').body).toBe('plain');
+      expect((await rewriteClaude('plain')).body).toBe('plain');
     });
 
-    test('strips malformed unwrapped base64 blocks without media_type fail-closed as documents (12)', () => {
+    test('strips malformed unwrapped base64 blocks without media_type fail-closed as documents (12)', async () => {
       const payload = {
         messages: [
           {
@@ -478,7 +494,7 @@ describe('media protection phase 1', () => {
         ],
       };
 
-      const out = rewriteClaude(payload);
+      const out = await rewriteClaude(payload);
       expect(out.stripped).toEqual({ images: 0, documents: 1 });
       const content = (out.body as { messages: [{ content: unknown[] }] }).messages[0].content;
       expect(content).toEqual([
@@ -616,7 +632,9 @@ describe('media protection phase 1', () => {
       ).toThrow(ConfigError);
       expect(() =>
         parseConfig(`${CONFIG_HEADER}[media]\ndocuments = "maybe"\n`, '/data/config.toml'),
-      ).toThrow(/media\.documents: must be "strip" or "allow"/);
+      ).toThrow(
+        /media\.documents: must be "strip", "extract" or "allow"|media\.documents: must be "strip" or "extract" or "allow"/,
+      );
 
       expect(() =>
         parseConfig(`${CONFIG_HEADER}[media]\nunknown = "strip"\n`, '/data/config.toml'),

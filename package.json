@@ -27,7 +27,8 @@
     "wire-test": "node wire/run.ts",
     "bench": "node wire/bench.ts",
     "add-molecules": "npm ci --prefix molecules --ignore-scripts --no-audit --no-fund",
-    "add-touchid": "swiftc -O -o touchid/amygdala-touchid touchid/amygdala-touchid.swift"
+    "add-touchid": "swiftc -O -o touchid/amygdala-touchid touchid/amygdala-touchid.swift",
+    "add-vision": "swiftc -O -o vision/amygdala-vision vision/amygdala-vision.swift"
   },
   "repository": {
     "type": "git",
