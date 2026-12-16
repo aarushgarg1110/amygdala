@@ -312,8 +312,19 @@ export function createWatchFormatter(options: WatchFilter = {}): (event: WatchEv
 
   const requestsById = new Map<number, RequestMeta>();
   const inFlight = new Map<number, InFlightReply>();
+  let pendingNet:
+    | { readonly key: string; readonly summary: string; lastClock: string; repeats: number }
+    | undefined;
   let turn = 0;
   let hasOutput = false;
+
+  const flushPendingNet = (): string => {
+    if (pendingNet === undefined) return '';
+    const { summary, lastClock, repeats } = pendingNet;
+    pendingNet = undefined;
+    if (repeats === 0) return '';
+    return `${gray('│ net')}      ${dim(lastClock)} ${summary} ${dim(`(×${String(repeats)} repeated)`)}\n`;
+  };
 
   const matches = (event: WatchEvent): boolean => {
     if (options.provider !== undefined && event.provider !== options.provider) return false;
@@ -322,8 +333,22 @@ export function createWatchFormatter(options: WatchFilter = {}): (event: WatchEv
   };
 
   const emitText = (text: string): string => {
-    if (text.length > 0) hasOutput = true;
-    return text;
+    if (text.length === 0) return '';
+    const lead = flushPendingNet();
+    hasOutput = true;
+    return lead + text;
+  };
+
+  const emitNetLine = (key: string, clock: string, summary: string, line: string): string => {
+    if (pendingNet?.key === key) {
+      pendingNet.repeats += 1;
+      pendingNet.lastClock = clock;
+      return '';
+    }
+    const prior = flushPendingNet();
+    pendingNet = { key, summary, lastClock: clock, repeats: 0 };
+    hasOutput = true;
+    return prior + line;
   };
 
   const renderOutbound = (event: Extract<WatchEvent, { type: 'out' }>): string => {
@@ -334,15 +359,30 @@ export function createWatchFormatter(options: WatchFilter = {}): (event: WatchEv
 
     if (decision.action === 'blocked') {
       const reason = decision.reason === undefined ? '' : ` ${dim(`(${decision.reason})`)}`;
-      return emitText(
-        `${gray('│ net')}      ${dim(clock)} ${badgeOf(event.provider)}${redBg(' BLOCKED ')} ${decision.host} ${decision.method} ${decision.path}${hitSuffix}${reason}\n`,
-      );
+      const summary = `${badgeOf(event.provider)}${redBg(' BLOCKED ')} ${decision.host} ${decision.method} ${decision.path}${hitSuffix}${reason}`;
+      const key = JSON.stringify([
+        event.provider ?? '',
+        decision.action,
+        decision.host,
+        decision.method,
+        decision.path,
+        decision.reason ?? '',
+        decision.hits,
+      ]);
+      return emitNetLine(key, clock, summary, `${gray('│ net')}      ${dim(clock)} ${summary}\n`);
     }
 
     if (!event.model) {
-      return emitText(
-        `${gray('│ net')}      ${dim(clock)} ${badgeOf(event.provider)}${decision.host}${decision.path} ${dim(`(${decision.action})`)}${hitSuffix}\n`,
-      );
+      const summary = `${badgeOf(event.provider)}${decision.host}${decision.path} ${dim(`(${decision.action})`)}${hitSuffix}`;
+      const key = JSON.stringify([
+        event.provider ?? '',
+        decision.action,
+        decision.host,
+        decision.method,
+        decision.path,
+        decision.hits,
+      ]);
+      return emitNetLine(key, clock, summary, `${gray('│ net')}      ${dim(clock)} ${summary}\n`);
     }
 
     const req = event.request;

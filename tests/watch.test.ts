@@ -184,6 +184,21 @@ describe('watch providers', () => {
       text: '[SUGGESTION MODE: suggest next prompt]',
     });
 
+    const recap = claudeProvider.inspectRequest?.({
+      tools: [{ name: 'Bash' }],
+      messages: [
+        {
+          role: 'user',
+          content: 'The user stepped away and is coming back. Recap in under 40 words.',
+        },
+      ],
+    });
+    expect(recap).toEqual({
+      kind: 'internal',
+      label: 'recap',
+      text: 'The user stepped away and is coming back. Recap in under 40 words.',
+    });
+
     const topic = claudeProvider.inspectRequest?.({
       system: 'Analyze if this message indicates a new conversation topic (isNewTopic).',
       messages: [{ role: 'user', content: 'compute descriptors' }],
@@ -311,6 +326,7 @@ describe('watch providers', () => {
       request: {
         contents: [
           { role: 'user', parts: [{ text: 'old' }] },
+          { role: 'model', parts: [{ text: 'reply' }] },
           {
             role: 'user',
             parts: [
@@ -385,6 +401,74 @@ describe('watch providers', () => {
       },
     });
     expect(hookOnly).toEqual({ kind: 'user', hooks: ['ping'] });
+
+    const trailingUserWithPreamble = agyProvider.inspectRequest?.({
+      request: {
+        contents: [
+          { role: 'user', parts: [{ text: 'earlier' }] },
+          { role: 'model', parts: [{ text: 'prior reply' }] },
+          {
+            role: 'user',
+            parts: [
+              {
+                text: '<USER_REQUEST>Investigate CUST_a2b3c4d5e6f7</USER_REQUEST><ADDITIONAL_METADATA>time=now</ADDITIONAL_METADATA>',
+              },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [
+              {
+                text: 'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[context] 12.0%\n</SYSTEM_MESSAGE>',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(trailingUserWithPreamble).toEqual({
+      kind: 'user',
+      text: 'Investigate CUST_a2b3c4d5e6f7',
+      hooks: ['time=now', '[context] 12.0%'],
+    });
+
+    const toolWithPreambleHook = agyProvider.inspectRequest?.({
+      request: {
+        contents: [
+          { role: 'model', parts: [{ functionCall: { name: 'read_file', args: {} } }] },
+          {
+            role: 'user',
+            parts: [
+              { functionResponse: { name: 'read_file', response: 'ok' } },
+              {
+                text: 'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system.\n\n<SYSTEM_MESSAGE>\n[context] 13.0%\n</SYSTEM_MESSAGE>',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(toolWithPreambleHook).toEqual({
+      kind: 'tool_result',
+      toolResults: ['read_file: ok'],
+      hooks: ['[context] 13.0%'],
+    });
+
+    const agyClassify = agyProvider.inspectRequest?.({
+      request: {
+        contents: [{ role: 'user', parts: [{ text: 'Classify the following command.\nls -la' }] }],
+      },
+    });
+    expect(agyClassify).toEqual({
+      kind: 'internal',
+      label: 'classify',
+      text: 'Classify the following command.\nls -la',
+    });
+
+    const modelOnly = agyProvider.inspectRequest?.({
+      request: { contents: [{ role: 'model', parts: [{ text: 'prefill' }] }] },
+    });
+    expect(modelOnly).toEqual({ kind: 'user', text: 'prefill' });
   });
 
   test('should return undefined when an agy body has no contents', () => {
@@ -1133,5 +1217,89 @@ describe('watch formatter', () => {
     expect(
       parseWatchEvent(JSON.stringify({ type: 'in-delta', id: 1, provider: 'agy', delta: 'bad' })),
     ).toBeUndefined();
+  });
+
+  test('should collapse consecutive identical net lines and flush repeat count on the next distinct event', () => {
+    const format = createWatchFormatter({ color: false });
+    const blockedDecision: Decision = {
+      ...DECISION,
+      host: 'play.googleapis.com',
+      path: '/log',
+      action: 'blocked',
+      reason: 'the body is not JSON',
+      hits: {},
+    };
+    const pollDecision: Decision = {
+      ...DECISION,
+      host: 'aicode.googleapis.com',
+      path: '/v1alpha:fetchConfig',
+      action: 'forwarded',
+      hits: {},
+    };
+
+    const first = format({
+      type: 'out',
+      id: 1,
+      time: '2026-12-16T01:00:00.000Z',
+      provider: 'agy',
+      model: false,
+      decision: blockedDecision,
+    });
+    expect(first).toContain('BLOCKED');
+    expect(first).not.toContain('repeated');
+
+    expect(
+      format({
+        type: 'out',
+        id: 2,
+        time: '2026-12-16T01:00:01.000Z',
+        provider: 'agy',
+        model: false,
+        decision: blockedDecision,
+      }),
+    ).toBe('');
+    expect(
+      format({
+        type: 'out',
+        id: 3,
+        time: '2026-12-16T01:00:02.000Z',
+        provider: 'agy',
+        model: false,
+        decision: blockedDecision,
+      }),
+    ).toBe('');
+
+    const nextNet = format({
+      type: 'out',
+      id: 4,
+      time: '2026-12-16T01:00:03.000Z',
+      provider: 'agy',
+      model: false,
+      decision: pollDecision,
+    });
+    expect(nextNet).toContain('(×2 repeated)');
+    expect(nextNet).toContain('aicode.googleapis.com/v1alpha:fetchConfig');
+
+    expect(
+      format({
+        type: 'out',
+        id: 5,
+        time: '2026-12-16T01:00:04.000Z',
+        provider: 'agy',
+        model: false,
+        decision: pollDecision,
+      }),
+    ).toBe('');
+    const userTurn = format({
+      type: 'out',
+      id: 6,
+      time: '2026-12-16T01:00:05.000Z',
+      provider: 'agy',
+      model: true,
+      decision: DECISION,
+      request: { kind: 'user', text: 'hello' },
+    });
+    expect(userTurn).toContain('(×1 repeated)');
+    expect(userTurn).toContain('TURN 1');
   });
 });
