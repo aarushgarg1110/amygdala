@@ -1,6 +1,13 @@
 import { StringDecoder } from 'node:string_decoder';
 import { restoreMessage } from '../engine/restore.ts';
 import { isRecord, StreamParser, type StreamEvent } from '../engine/stream.ts';
+import {
+  NO_STRIPPED,
+  shouldStripMedia,
+  strippedNotice,
+  type MediaPolicy,
+  type MediaRewrite,
+} from '../media.ts';
 import { restoringChunks } from '../reply.ts';
 import { extractTags } from './tags.ts';
 import type { ChunkObserver, MediaKind, Provider, WatchDelta, WatchRequest } from './types.ts';
@@ -36,6 +43,64 @@ function claudeMediaKind(record: Readonly<Record<string, unknown>>): MediaKind |
   if (!isBase64Block(record)) return undefined;
   const mediaType = typeof record.media_type === 'string' ? record.media_type : '';
   return mediaType.startsWith('image/') ? 'image' : 'document';
+}
+
+function claudeBlockMedia(
+  block: Readonly<Record<string, unknown>>,
+): { readonly kind: MediaKind; readonly mime: string | undefined } | undefined {
+  const source = isRecord(block.source) ? block.source : block;
+  const kind = claudeMediaKind(source);
+  if (kind === undefined) return undefined;
+  const mime =
+    typeof source.media_type === 'string' && source.media_type.length > 0
+      ? source.media_type
+      : undefined;
+  return { kind, mime };
+}
+
+interface StripTally {
+  images: number;
+  documents: number;
+}
+
+function rewriteClaudeBlocks(
+  blocks: readonly unknown[],
+  policy: MediaPolicy,
+  inTool: boolean,
+  tally: StripTally,
+): readonly unknown[] {
+  const next = blocks.map((block) => {
+    if (!isRecord(block)) return block;
+    if (block.type === 'tool_result' && Array.isArray(block.content)) {
+      const content = rewriteClaudeBlocks(block.content, policy, true, tally);
+      return content === block.content ? block : { ...block, content };
+    }
+    const media = claudeBlockMedia(block);
+    if (media === undefined || !shouldStripMedia(media.kind, inTool, policy)) return block;
+    if (media.kind === 'image') tally.images += 1;
+    else tally.documents += 1;
+    return { type: 'text', text: strippedNotice(media.kind, media.mime, inTool) };
+  });
+  return next.every((block, idx) => block === blocks[idx]) ? blocks : next;
+}
+
+function rewriteClaudeMedia(body: unknown, policy: MediaPolicy): MediaRewrite {
+  if (!isRecord(body) || !Array.isArray(body.messages)) {
+    return { body, stripped: NO_STRIPPED };
+  }
+  const tally: StripTally = { images: 0, documents: 0 };
+  const original: unknown[] = body.messages;
+  const messages = original.map((message) => {
+    if (!isRecord(message) || !Array.isArray(message.content)) return message;
+    const content = rewriteClaudeBlocks(message.content, policy, false, tally);
+    return content === message.content ? message : { ...message, content };
+  });
+  return {
+    body: messages.every((message, idx) => message === original[idx])
+      ? body
+      : { ...body, messages },
+    stripped: tally,
+  };
 }
 
 const CLAUDE_HOOK_TAGS = ['system-reminder', 'total_tokens'] as const;
@@ -238,6 +303,7 @@ export const claudeProvider: Provider = {
   isSignedBlock: (record) => typeof record.type === 'string' && SIGNED_BLOCKS.has(record.type),
   isUntouchedKey: (record, key) => key === 'signature' || (isBase64Block(record) && key === 'data'),
   mediaKind: claudeMediaKind,
+  rewriteMedia: rewriteClaudeMedia,
   createStreamRestorer: (map, trust) => restoringChunks(map, trust),
   restoreWholeReply: (body, map, trust) => restoreMessage(body, map, trust),
   inspectRequest: inspectClaudeRequest,

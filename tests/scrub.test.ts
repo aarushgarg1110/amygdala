@@ -241,7 +241,7 @@ describe('createScrubber', () => {
     expect((await decided())?.action).toBe('tokenized');
   });
 
-  test('should leave image and document data untouched and count them', async () => {
+  test('should strip user documents by default while keeping user images untouched and counting both', async () => {
     // Assemble
     const { up, decided, port } = await scrubbing();
     const image = { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgoCUST0001' };
@@ -260,9 +260,17 @@ describe('createScrubber', () => {
     const sent = JSON.parse(up.seen[0]?.body.toString() ?? '{}') as typeof body;
     expect(sent.messages[0]?.content.slice(1)).toEqual([
       { type: 'image', source: image },
-      { type: 'document', source: pdf },
+      {
+        type: 'text',
+        text: '[application/pdf stripped by amygdala — extract text locally so amygdala can scan it]',
+      },
     ]);
-    expect(await decided()).toMatchObject({ action: 'tokenized', images: 1, documents: 1 });
+    expect(await decided()).toMatchObject({
+      action: 'tokenized',
+      images: 1,
+      documents: 1,
+      stripped: { images: 0, documents: 1 },
+    });
   });
 
   test.each(OWN_KEY)(

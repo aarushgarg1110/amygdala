@@ -203,9 +203,20 @@ export function logLine(decision: Decision, at: Date): string {
   const hits = Object.entries(decision.hits)
     .map(([name, count]) => ` ${name}=${String(count)}`)
     .join('');
+  const stripped =
+    decision.stripped === undefined
+      ? ''
+      : [
+          decision.stripped.images > 0
+            ? ` stripped_images=${String(decision.stripped.images)}`
+            : '',
+          decision.stripped.documents > 0
+            ? ` stripped_documents=${String(decision.stripped.documents)}`
+            : '',
+        ].join('');
   const thread = decision.thread ? ' thread' : '';
   const reason = decision.reason === undefined ? '' : ` (${decision.reason})`;
-  return `${at.toISOString()} ${decision.action} ${decision.host} ${decision.method} ${decision.path}${hits}${thread}${reason}`;
+  return `${at.toISOString()} ${decision.action} ${decision.host} ${decision.method} ${decision.path}${hits}${stripped}${thread}${reason}`;
 }
 
 /** A decision as one audit line: what happened, never what the request held. */
@@ -218,6 +229,7 @@ const auditEntry = (decision: Decision, at: Date) => ({
   hits: decision.hits,
   images: decision.images,
   documents: decision.documents,
+  ...(decision.stripped === undefined ? {} : { stripped: decision.stripped }),
   thread: decision.thread,
   ...(decision.reason === undefined ? {} : { reason: decision.reason }),
 });
@@ -417,6 +429,7 @@ export async function serve(dir: string, deps: ServeDeps): Promise<Running> {
       key,
       detectors,
       trust: config.trust,
+      media: config.media,
       sessionNote: sessionNote(config),
       forward: deps.forward ?? forwarder(),
       watch: watchHub,

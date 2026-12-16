@@ -8,6 +8,14 @@ import { PlaceholderCollisionError, TokenMap } from './engine/token-map.ts';
 import { tokenizeText } from './engine/tokenize.ts';
 import type { TrustOptions } from './engine/trust.ts';
 import type { Forward, Relay, RequestHandler } from './intercept.ts';
+import {
+  DEFAULT_MEDIA_POLICY,
+  hasStripped,
+  NO_STRIPPED,
+  type MediaPolicy,
+  type MediaRewrite,
+  type StrippedMedia,
+} from './media.ts';
 import { PROVIDERS, providerForModelRequest, providerForVendorHost } from './providers/registry.ts';
 import type { Provider } from './providers/types.ts';
 import { restoringRelay, type ReplyObserver } from './reply.ts';
@@ -37,6 +45,8 @@ export interface Decision {
   readonly hits: Readonly<Record<string, number>>;
   readonly images: number;
   readonly documents: number;
+  /** Stripped media counts when at least one binary block was stripped by `[media]` policy. */
+  readonly stripped?: StrippedMedia;
   /** The body has a `thread` field: the conversation is kept on Anthropic's side (Q10). */
   readonly thread: boolean;
 }
@@ -56,6 +66,8 @@ export interface ScrubOptions {
   readonly providers?: readonly Provider[];
   /** Session note appended to outbound model requests for providers with `injectNote` (#158). */
   readonly sessionNote?: string;
+  /** How embedded binary media is handled on model requests (defaults to fail-closed strip). */
+  readonly media?: MediaPolicy;
   /** Optional live watch broadcaster; zero cost when `hasWatchers()` is false (#157). */
   readonly watch?: WatchEmitter;
   readonly now?: () => Date;
@@ -70,6 +82,7 @@ type Hits = Record<string, number>;
 interface Counted {
   readonly images: number;
   readonly documents: number;
+  readonly stripped?: StrippedMedia;
   readonly thread: boolean;
 }
 
@@ -159,6 +172,8 @@ interface Scanning {
   readonly hits: Hits;
   readonly scan: (text: string, hits: Hits) => string;
   readonly tokenizer: RequestTokenizer;
+  readonly rewriteMedia?: (body: unknown, policy: MediaPolicy) => MediaRewrite;
+  readonly media: MediaPolicy;
   readonly injectNote?: (body: unknown, note: string) => unknown;
   readonly sessionNote?: string;
 }
@@ -177,6 +192,8 @@ function judge({
   hits,
   scan,
   tokenizer,
+  rewriteMedia,
+  media,
   injectNote,
   sessionNote,
 }: Scanning): Verdict {
@@ -230,23 +247,29 @@ function judge({
     return blocked(`a protected value outside a model request (${counts(result.hits)})`, thread);
   }
   const { images, documents } = result;
+  const mediaResult =
+    model && rewriteMedia !== undefined
+      ? rewriteMedia(result.body, media)
+      : { body: result.body, stripped: NO_STRIPPED };
+  const didStrip = hasStripped(mediaResult.stripped);
   const outBody =
     model && sessionNote !== undefined && injectNote !== undefined
-      ? injectNote(result.body, sessionNote)
-      : result.body;
-  const changed = found || outBody !== result.body;
+      ? injectNote(mediaResult.body, sessionNote)
+      : mediaResult.body;
+  const changed = found || didStrip || outBody !== mediaResult.body;
   const send = changed
     ? gzipped
       ? gzipSync(Buffer.from(JSON.stringify(outBody)))
       : Buffer.from(JSON.stringify(outBody))
     : bytes;
   return {
-    action: found ? 'tokenized' : 'forwarded',
+    action: found || didStrip ? 'tokenized' : 'forwarded',
     reason: undefined,
     send,
     outBody,
     images,
     documents,
+    ...(didStrip ? { stripped: mediaResult.stripped } : {}),
     thread,
   };
 }
@@ -271,6 +294,7 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
     providers.map((provider) => [provider.id, restoringRelay(map, options.trust, provider)]),
   );
   const limit = options.maxBodyBytes ?? MAX_BODY_BYTES;
+  const media = options.media ?? DEFAULT_MEDIA_POLICY;
   const now = options.now ?? (() => new Date());
   let nextId = 0;
   const scan = (text: string, hits: Hits) => {
@@ -308,6 +332,10 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
               hits,
               scan,
               tokenizer,
+              ...(provider?.rewriteMedia !== undefined
+                ? { rewriteMedia: provider.rewriteMedia }
+                : {}),
+              media,
               ...(provider?.injectNote !== undefined ? { injectNote: provider.injectNote } : {}),
               ...(options.sessionNote !== undefined ? { sessionNote: options.sessionNote } : {}),
             })
@@ -329,6 +357,7 @@ export function createScrubber(options: ScrubOptions): RequestHandler {
         hits,
         images: verdict.images,
         documents: verdict.documents,
+        ...(verdict.stripped === undefined ? {} : { stripped: verdict.stripped }),
         thread: verdict.thread,
       };
       try {
